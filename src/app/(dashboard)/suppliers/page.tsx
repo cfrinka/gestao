@@ -23,7 +23,8 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { Plus, Pencil, Trash2 } from "lucide-react";
+import { Plus, Pencil, Trash2, FileText } from "lucide-react";
+import { loadPdf } from "@/lib/pdf";
 import { PageHeader } from "@/components/layout/page-header";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 
@@ -124,6 +125,35 @@ export default function SuppliersPage() {
     }
   };
 
+  const exportPDF = async () => {
+    if (suppliers.length === 0) return;
+    const { jsPDF, autoTable } = await loadPdf();
+    const doc = new jsPDF();
+
+    doc.setFontSize(18);
+    doc.text("Fornecedores", 14, 20);
+    doc.setFontSize(10);
+    doc.text(`${suppliers.length} cadastrados - ${new Date().toLocaleDateString("pt-BR")}`, 14, 27);
+
+    autoTable(doc, {
+      startY: 33,
+      head: [["Nome", "Contato", "Observações"]],
+      body: suppliers.map((s) => [
+        s.name,
+        [s.whatsapp && `WhatsApp: ${s.whatsapp}`, s.instagram && `Instagram: ${s.instagram}`, s.website && `Site: ${s.website}`]
+          .filter(Boolean)
+          .join("\n") || "—",
+        s.observations || "—",
+      ]),
+      styles: { fontSize: 9, cellPadding: 2.5, valign: "top" },
+      headStyles: { fillColor: [40, 40, 40] },
+      columnStyles: { 0: { cellWidth: 40, fontStyle: "bold" }, 1: { cellWidth: 55 } },
+      margin: { left: 14, right: 14 },
+    });
+
+    doc.save("fornecedores.pdf");
+  };
+
   const toggleMethod = (m: PaymentMethod) => {
     setFormData((prev) => {
       const has = prev.acceptedPaymentMethods.includes(m);
@@ -189,6 +219,11 @@ export default function SuppliersPage() {
         title="Fornecedores"
         meta={!loading ? <span><b className="font-semibold text-ink">{suppliers.length}</b> cadastrados</span> : null}
         actions={
+        <div className="flex gap-2">
+        <Button variant="outline" size="sm" onClick={exportPDF} disabled={loading || suppliers.length === 0}>
+          <FileText className="h-4 w-4" aria-hidden="true" />
+          Exportar PDF
+        </Button>
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
             <Button size="sm" onClick={openNewDialog}>
@@ -259,6 +294,7 @@ export default function SuppliersPage() {
             </form>
           </DialogContent>
         </Dialog>
+        </div>
         }
       />
 
