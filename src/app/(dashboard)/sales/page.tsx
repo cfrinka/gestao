@@ -25,6 +25,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { useAuth } from "@/contexts/auth-context";
 import { downPaymentTotal, fiadoPortion, summarizeSales } from "@/domains/orders/sales-summary";
+import { seesSalesHistory } from "@/domains/orders/sales-visibility";
 import { Eye, FileSpreadsheet, Banknote, CreditCard, Smartphone, Printer } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { TotalsStrip } from "@/components/etiqueta/totals-strip";
@@ -150,6 +151,9 @@ export default function SalesPage() {
   const canEditSales = userData?.role === "ADMIN";
   // Anyone at the counter may start a cancellation; an administrator's login approves it.
   const canCancelSales = userData?.role === "ADMIN" || userData?.role === "CASHIER";
+  // A cashier sees the day's sales only (the server answers them with today alone anyway).
+  const seesHistory = seesSalesHistory(userData?.role);
+  const role = userData?.role;
 
   useEffect(() => {
     if (!selectedOrder) {
@@ -211,14 +215,21 @@ export default function SalesPage() {
   };
 
   useEffect(() => {
-    fetchOrders();
+    // Waits for the role: a cashier asks for today alone, everyone else for the default range.
+    if (!role) return;
+    if (seesSalesHistory(role)) {
+      fetchOrders();
+    } else {
+      const today = todayISO();
+      fetchOrders({ startDate: today, endDate: today });
+    }
     fetchStoreSettings();
-    // Intentionally run once on mount with the default (empty) date range — changing the
+    // Intentionally run once the role is known, with the default date range — changing the
     // date fields is applied explicitly via the "Filtrar" button (handleFilter), which reads
     // the current startDate/endDate itself. Including fetchOrders here would make every
     // keystroke in the date fields trigger a refetch instead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [role]);
 
   const fetchStoreSettings = async () => {
     try {
@@ -661,7 +672,7 @@ export default function SalesPage() {
               <b className="font-semibold text-ink">
                 {orders.filter((o) => o.entryType !== "fiado_payment").length}
               </b>{" "}
-              vendas no período
+              {seesHistory ? "vendas no período" : "vendas hoje"}
             </span>
           ) : null
         }
@@ -679,54 +690,58 @@ export default function SalesPage() {
         className="mb-0 md:mb-0"
       />
 
-      <div className="space-y-3">
-        <div className="-mx-3 flex gap-1.5 scroll-row overflow-x-auto px-3 pb-1 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Períodos rápidos">
-          {([
-            ["today", "Hoje"],
-            ["yesterday", "Ontem"],
-            ["this_week", "Esta semana"],
-            ["this_month", "Este mês"],
-            ["last_30", "Últimos 30 dias"],
-            ["last_90", "Últimos 90 dias"],
-            ["all", "Todo o período"],
-          ] as const).map(([preset, label]) => (
-            <button
-              key={preset}
-              type="button"
-              onClick={() => applyPreset(preset)}
-              className="inline-flex h-9 flex-shrink-0 items-center border border-rule-strong bg-paper px-3 text-sm font-semibold text-ink transition-colors hover:border-ink"
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1">
-            <Label htmlFor="sales-start" className="text-xs">De</Label>
-            <Input
-              id="sales-start"
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="h-9 w-[160px]"
-            />
+      {seesHistory ? (
+        <div className="space-y-3">
+          <div className="-mx-3 flex gap-1.5 scroll-row overflow-x-auto px-3 pb-1 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Períodos rápidos">
+            {([
+              ["today", "Hoje"],
+              ["yesterday", "Ontem"],
+              ["this_week", "Esta semana"],
+              ["this_month", "Este mês"],
+              ["last_30", "Últimos 30 dias"],
+              ["last_90", "Últimos 90 dias"],
+              ["all", "Todo o período"],
+            ] as const).map(([preset, label]) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => applyPreset(preset)}
+                className="inline-flex h-9 flex-shrink-0 items-center border border-rule-strong bg-paper px-3 text-sm font-semibold text-ink transition-colors hover:border-ink"
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="sales-end" className="text-xs">Até</Label>
-            <Input
-              id="sales-end"
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="h-9 w-[160px]"
-            />
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="sales-start" className="text-xs">De</Label>
+              <Input
+                id="sales-start"
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="h-9 w-[160px]"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="sales-end" className="text-xs">Até</Label>
+              <Input
+                id="sales-end"
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="h-9 w-[160px]"
+              />
+            </div>
+            <Button size="sm" onClick={handleFilter}>Filtrar</Button>
+            <Button variant="ghost" size="sm" onClick={handleClearFilter}>
+              Limpar
+            </Button>
           </div>
-          <Button size="sm" onClick={handleFilter}>Filtrar</Button>
-          <Button variant="ghost" size="sm" onClick={handleClearFilter}>
-            Limpar
-          </Button>
         </div>
-      </div>
+      ) : (
+        <p className="text-sm text-ink-3">Vendas de hoje. As vendas de outros dias ficam com o administrador.</p>
+      )}
 
       <TotalsStrip
         items={[
@@ -744,7 +759,7 @@ export default function SalesPage() {
         </div>
       ) : orders.length === 0 ? (
         <p className="border border-rule bg-paper px-5 py-12 text-center text-sm text-ink-3">
-          Nenhuma venda no período. Escolha outro período acima.
+          {seesHistory ? "Nenhuma venda no período. Escolha outro período acima." : "Nenhuma venda hoje ainda."}
         </p>
       ) : (
         <>

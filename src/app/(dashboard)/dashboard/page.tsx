@@ -5,6 +5,7 @@ import Link from "next/link";
 import { apiGet } from "@/lib/api-client";
 import { ArrowLeftRight, ArrowRight, Contact, Package, ShoppingCart } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
+import { seesSalesHistory } from "@/domains/orders/sales-visibility";
 import { PageHeader } from "@/components/layout/page-header";
 import { PriceTag } from "@/components/etiqueta/price-tag";
 
@@ -73,6 +74,8 @@ export default function DashboardPage() {
   }, [userData]);
 
   const isAdmin = userData?.role === "ADMIN";
+  // A cashier's Início covers the day only (the server answers them with today alone).
+  const seesHistory = seesSalesHistory(userData?.role);
   const firstName = userData?.name?.split(" ")[0] || "";
 
   const shortcuts = [
@@ -108,7 +111,7 @@ export default function DashboardPage() {
         <section className="border border-rule bg-paper" aria-labelledby="recent-title">
           <div className="flex items-baseline justify-between gap-3 border-b border-rule px-4 py-3 md:px-5">
             <h2 id="recent-title" className="font-tag text-lg font-bold uppercase tracking-[0.04em]">
-              Vendas recentes
+              {seesHistory ? "Vendas recentes" : "Vendas de hoje"}
             </h2>
             <Link href="/sales" className="inline-flex items-center gap-1 text-sm font-semibold text-denim hover:underline">
               Ver todas <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -126,7 +129,7 @@ export default function DashboardPage() {
             </ul>
           ) : recentOrders.length === 0 ? (
             <div className="px-5 py-14 text-center">
-              <p className="font-semibold text-ink">Nenhuma venda registrada ainda</p>
+              <p className="font-semibold text-ink">{seesHistory ? "Nenhuma venda registrada ainda" : "Nenhuma venda hoje ainda"}</p>
               <p className="mt-1 text-sm text-ink-3">As vendas feitas no PDV aparecem aqui, da mais nova para a mais antiga.</p>
               <Link
                 href="/pos"
@@ -188,7 +191,7 @@ export default function DashboardPage() {
                 </div>
               ) : null}
               <div className="flex items-baseline justify-between gap-3 py-3">
-                <dt className="text-sm text-ink-2">Vendas · 30 dias</dt>
+                <dt className="text-sm text-ink-2">{seesHistory ? "Vendas · 30 dias" : "Vendas · hoje"}</dt>
                 <dd className="font-tag text-2xl font-extrabold tabular-nums">{loading ? "…" : stats.totalOrders}</dd>
               </div>
               <div className="flex items-baseline justify-between gap-3 py-3">

@@ -236,7 +236,7 @@ describe("OrdersService.list", () => {
       },
     ]);
     const service = new OrdersService(repo);
-    const result = (await service.list({})) as Array<{ items: Array<{ product?: { name?: string } }> }>;
+    const result = (await service.list({ viewerRole: "ADMIN" })) as Array<{ items: Array<{ product?: { name?: string } }> }>;
     expect(result[0].items[0].product?.name).toBe("Product p1");
   });
 
@@ -259,7 +259,7 @@ describe("OrdersService.list", () => {
       } as unknown as Order,
     ]);
     const service = new OrdersService(repo);
-    const result = (await service.list({})) as Array<{ paymentHistory: Array<{ createdAt: unknown }> }>;
+    const result = (await service.list({ viewerRole: "ADMIN" })) as Array<{ paymentHistory: Array<{ createdAt: unknown }> }>;
     expect(result[0].paymentHistory[0].createdAt).toBe(asDate);
     expect(result[0].paymentHistory[1].createdAt).toBe("2026-01-02T00:00:00.000Z");
   });
@@ -270,7 +270,7 @@ describe("OrdersService.list", () => {
       { id: "order-1", subtotal: 100, discount: 0, totalAmount: 100, payments: [], createdAt: new Date(), items: [] },
     ]);
     const service = new OrdersService(repo);
-    const result = (await service.list({})) as Array<Record<string, unknown>>;
+    const result = (await service.list({ viewerRole: "ADMIN" })) as Array<Record<string, unknown>>;
     expect("paymentHistory" in result[0]).toBe(false);
   });
 
@@ -280,7 +280,7 @@ describe("OrdersService.list", () => {
       { id: "order-1", subtotal: 100, discount: 0, totalAmount: 100, payments: [], createdAt: new Date() } as unknown as Order,
     ]);
     const service = new OrdersService(repo);
-    const result = (await service.list({})) as Array<{ items: unknown[] }>;
+    const result = (await service.list({ viewerRole: "ADMIN" })) as Array<{ items: unknown[] }>;
     expect(result[0].items).toEqual([]);
   });
 
@@ -302,8 +302,42 @@ describe("OrdersService.list", () => {
       },
     ]);
     const service = new OrdersService(repo);
-    const result = (await service.list({})) as Array<{ id: string; entryType?: string }>;
+    const result = (await service.list({ viewerRole: "ADMIN" })) as Array<{ id: string; entryType?: string }>;
     expect(result.map((r) => r.id)).toEqual(["order-1", "fiado-payment-mov-1"]);
     expect(result[1].entryType).toBe("fiado_payment");
+  });
+});
+
+describe("OrdersService.list — who sees which days", () => {
+  // 23:30 on 20 Dec in Brasília (02:30 UTC on the 21st): the store's day is still the 20th.
+  const now = new Date("2026-12-21T02:30:00.000Z");
+  const dayStart = new Date("2026-12-20T03:00:00.000Z");
+  const dayEnd = new Date("2026-12-21T02:59:59.999Z");
+  const lastMonth = { startDate: new Date("2026-11-21T03:00:00.000Z"), endDate: dayEnd };
+
+  it("gives a cashier the store's day alone, whatever range was asked for", async () => {
+    for (const asked of [lastMonth, {}, { startDate: new Date("2020-01-01T03:00:00.000Z") }]) {
+      const repo = new FakeOrdersRepository();
+      await new OrdersService(repo).list({ ...asked, viewerRole: "CASHIER", now });
+      expect(repo.getOrdersMock).toHaveBeenCalledWith(dayStart, dayEnd);
+      expect(repo.getFiadoPaymentsMock).toHaveBeenCalledWith(dayStart, dayEnd);
+    }
+  });
+
+  it("keeps an unknown role to the day too", async () => {
+    const repo = new FakeOrdersRepository();
+    await new OrdersService(repo).list({ ...lastMonth, viewerRole: "", now });
+    expect(repo.getOrdersMock).toHaveBeenCalledWith(dayStart, dayEnd);
+  });
+
+  it.each(["ADMIN", "AUDITOR"])("gives %s the range asked for, or every sale when none is", async (viewerRole) => {
+    const repo = new FakeOrdersRepository();
+    const service = new OrdersService(repo);
+    await service.list({ ...lastMonth, viewerRole, now });
+    expect(repo.getOrdersMock).toHaveBeenLastCalledWith(lastMonth.startDate, lastMonth.endDate);
+    expect(repo.getFiadoPaymentsMock).toHaveBeenLastCalledWith(lastMonth.startDate, lastMonth.endDate);
+
+    await service.list({ viewerRole, now });
+    expect(repo.getOrdersMock).toHaveBeenLastCalledWith(undefined, undefined);
   });
 });

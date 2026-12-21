@@ -1,6 +1,10 @@
 export interface ListOrdersQuery {
   startDate?: Date;
   endDate?: Date;
+  /** Who is asking: a cashier gets only the day's sales, whatever range was asked for. */
+  viewerRole: string;
+  /** The current time (tests); defaults to now. */
+  now?: Date;
 }
 
 /** The administrator who approved a cancellation by typing their own login on the spot. */

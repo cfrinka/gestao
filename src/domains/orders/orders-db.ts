@@ -655,17 +655,18 @@ export async function getItemsForOrders(orderIds: string[]): Promise<Map<string,
 }
 
 /**
- * What Início needs: sales in the last 30 days, how many products exist, and the latest sales.
+ * What Início needs: sales in the last `days` store days, today included (30 for an
+ * administrator, the day alone for a cashier), how many products exist, and the latest sales.
  * One date-range read gives both the count and the latest sales (the all-time count() aggregation
  * took almost a second on its own); products come from the cached catalogue.
  */
-export async function getOrdersSummary(recentLimit: number): Promise<{
+export async function getOrdersSummary(recentLimit: number, days: number): Promise<{
   ordersCount: number;
   productsCount: number;
   recent: Array<{ id: string; createdAt: Date; totalAmount: number; itemCount: number }>;
 }> {
   const today = todayISO();
-  const startDate = startOfStoreDay(addDaysISO(today, -29))!;
+  const startDate = startOfStoreDay(addDaysISO(today, -(Math.max(1, days) - 1)))!;
   const endDate = endOfStoreDay(today)!;
 
   const [ordersSnapshot, itemsByOrderId, products] = await Promise.all([

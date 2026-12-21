@@ -10,16 +10,18 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   return withAuthorizedRoute(
     request,
-    async ({ request: authorizedRequest }) => {
+    async ({ request: authorizedRequest, user }) => {
       const { searchParams } = new URL(authorizedRequest.url);
       const startDate = parseDateParam(searchParams.get("startDate"), "start");
       const endDate = parseDateParam(searchParams.get("endDate"), "end");
 
       const service = new OrdersService(new FirestoreOrdersRepository());
-      const orders = await service.list({ startDate, endDate });
+      // A cashier gets only the day's sales, whatever range the request names.
+      const orders = await service.list({ startDate, endDate, viewerRole: user.role });
       return NextResponse.json(orders);
     },
-    { operationName: "Orders GET", cache: { scope: "shared" } }
+    // Cached per role: the same address answers a cashier with today alone.
+    { operationName: "Orders GET", cache: { scope: "role" } }
   );
 }
 

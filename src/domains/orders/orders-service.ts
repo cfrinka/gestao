@@ -1,6 +1,7 @@
 import { HttpError } from "@/lib/api/http-errors";
 import { getProductsCached } from "@/domains/products/products-db";
 import type { OrdersRepository } from "@/domains/orders/repository";
+import { visibleSalesRange } from "@/domains/orders/sales-visibility";
 import type { CancelOrderCommand, ListOrdersQuery, UpdateOrderCommand } from "@/domains/orders/types";
 import type { Order } from "@/lib/db-types";
 
@@ -10,9 +11,11 @@ export class OrdersService {
   constructor(private readonly repository: OrdersRepository) {}
 
   async list(query: ListOrdersQuery): Promise<unknown[]> {
+    // A cashier sees the day's sales only: the sales and the fiado receipts both keep to it.
+    const { startDate, endDate } = visibleSalesRange(query.viewerRole, query, query.now);
     const [orders, fiadoPayments] = await Promise.all([
-      this.repository.getOrders(query.startDate, query.endDate),
-      this.repository.getFiadoPayments(query.startDate, query.endDate),
+      this.repository.getOrders(startDate, endDate),
+      this.repository.getFiadoPayments(startDate, endDate),
     ]);
     // Names and SKUs come from the cached catalogue: no extra database round trip per listing.
     const productsById = new Map((await getProductsCached()).map((product) => [product.id, product]));
