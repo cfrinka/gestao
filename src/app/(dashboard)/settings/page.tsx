@@ -12,6 +12,7 @@ import { Save, Search, X, AlertTriangle, ImageIcon, Upload } from "lucide-react"
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { discountSettingsSchema } from "@/domains/settings/discount-settings-schema";
+import { MAX_CLOSING_REPORT_EMAILS, parseClosingReportEmails } from "@/domains/settings/closing-report-emails";
 import { PageHeader } from "@/components/layout/page-header";
 import { currentMonthISO, todayISO } from "@/lib/dates";
 import { formatCurrency } from "@/lib/utils";
@@ -246,10 +247,22 @@ export default function SettingsPage() {
   const [billInstallmentsCount, setBillInstallmentsCount] = useState<string>("3");
   const [adminPassword, setAdminPassword] = useState<string>("");
   const [adminPasswordSaving, setAdminPasswordSaving] = useState(false);
+  // Who gets a copy of every register closing report. Saved apart from the store settings, which
+  // every user reads: these addresses only ever go to administrators.
+  const [closingEmails, setClosingEmails] = useState<string[]>([]);
+  const [closingEmailDraft, setClosingEmailDraft] = useState("");
+  const [mailerConfigured, setMailerConfigured] = useState(true);
 
   const fetchSettings = useCallback(async () => {
     try {
-      const data = await apiGet("/api/settings");
+      const [data, closing] = await Promise.all([
+        apiGet("/api/settings"),
+        apiGet("/api/settings/closing-emails").catch(() => null),
+      ]);
+      if (closing) {
+        setClosingEmails(Array.isArray(closing.emails) ? closing.emails : []);
+        setMailerConfigured(closing.mailerConfigured !== false);
+      }
       setSettings({
         storeName: data.storeName || "",
         address: data.address || "",
@@ -381,9 +394,21 @@ export default function SettingsPage() {
       return;
     }
 
+    // An address typed but not added yet still counts when saving.
+    const emails = parseClosingReportEmails(closingEmailDraft.trim() ? [...closingEmails, closingEmailDraft] : closingEmails);
+    if (!emails.ok) {
+      toast({ title: "E-mails do fechamento de caixa", description: emails.error, variant: "destructive" });
+      return;
+    }
+
     setSaving(true);
     try {
-      await apiPut("/api/settings", settings);
+      await Promise.all([
+        apiPut("/api/settings", settings),
+        apiPut("/api/settings/closing-emails", { emails: emails.value }),
+      ]);
+      setClosingEmails(emails.value);
+      setClosingEmailDraft("");
       toast({ title: "Configurações salvas com sucesso!" });
     } catch (error) {
       toast({
@@ -394,6 +419,17 @@ export default function SettingsPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const addClosingEmail = () => {
+    if (!closingEmailDraft.trim()) return;
+    const emails = parseClosingReportEmails([...closingEmails, closingEmailDraft]);
+    if (!emails.ok) {
+      toast({ title: emails.error, variant: "destructive" });
+      return;
+    }
+    setClosingEmails(emails.value);
+    setClosingEmailDraft("");
   };
 
   const handleSetAdminPassword = async () => {
@@ -426,7 +462,7 @@ export default function SettingsPage() {
     <div className="space-y-4 md:space-y-6">
       <PageHeader
         title="Configurações"
-        meta={<span>Dados da loja, cupom, fiado e caixa, descontos e senha do administrador</span>}
+        meta={<span>Dados da loja, cupom, fiado e caixa, fechamento por e-mail, descontos e senha do administrador</span>}
         actions={
           <Button size="sm" onClick={handleSave} disabled={saving}>
             <Save className="h-4 w-4" aria-hidden="true" />
@@ -689,6 +725,78 @@ export default function SettingsPage() {
               {settings.registerDifferenceLimit > 0
                 ? `Faltando ou sobrando mais de ${formatCurrency(settings.registerDifferenceLimit)}, o operador escreve o motivo para fechar.`
                 : "0 = qualquer diferença pede o motivo."}
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Fechamento de caixa por e-mail</CardTitle>
+          <CardDescription>
+            Quando um caixa é fechado, uma cópia do relatório em PDF vai para estes e-mails, além do PDF que o operador salva.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {!mailerConfigured && (
+            <p className="flex gap-2 border border-rule bg-sub p-3 text-sm text-ink">
+              <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-vermelho" aria-hidden="true" />
+              <span>
+                O servidor ainda não tem o envio de e-mail configurado. Os endereços ficam salvos, mas nada é enviado até
+                isso ser feito.
+              </span>
+            </p>
+          )}
+
+          {closingEmails.length === 0 ? (
+            <p className="text-sm text-ink-3">Nenhum e-mail: o relatório do fechamento não é enviado.</p>
+          ) : (
+            <ul className="divide-y divide-rule border border-rule" aria-label="E-mails que recebem o fechamento">
+              {closingEmails.map((email) => (
+                <li key={email} className="flex items-center justify-between gap-3 py-1.5 pl-3 pr-1.5">
+                  <span className="truncate text-sm">{email}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Remover ${email}`}
+                    onClick={() => setClosingEmails(closingEmails.filter((current) => current !== email))}
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="space-y-2">
+            <Label htmlFor="closing-email">Adicionar e-mail</Label>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="closing-email"
+                type="email"
+                inputMode="email"
+                autoComplete="off"
+                placeholder="nome@email.com"
+                value={closingEmailDraft}
+                onChange={(e) => setClosingEmailDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addClosingEmail();
+                  }
+                }}
+                className="w-72 max-w-full"
+              />
+              <Button
+                variant="outline"
+                onClick={addClosingEmail}
+                disabled={!closingEmailDraft.trim() || closingEmails.length >= MAX_CLOSING_REPORT_EMAILS}
+              >
+                Adicionar
+              </Button>
+            </div>
+            <p className="text-xs text-ink-3">
+              Até {MAX_CLOSING_REPORT_EMAILS} e-mails. Clique em Salvar configurações para aplicar.
             </p>
           </div>
         </CardContent>

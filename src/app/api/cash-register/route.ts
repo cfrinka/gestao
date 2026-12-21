@@ -3,6 +3,7 @@ import { withAuthorizedRoute } from "@/lib/api/authorized-route";
 import { CashRegisterService } from "@/domains/cash-register/cash-register-service";
 import { FirestoreCashRegisterRepository } from "@/domains/cash-register/firestore-cash-register-repository";
 import { getStoreSettingsCached } from "@/domains/settings/settings-db";
+import { emailClosingReport } from "@/domains/cash-register/closing-report-email";
 
 export const dynamic = "force-dynamic";
 
@@ -38,7 +39,10 @@ export async function POST(request: NextRequest) {
           note: differenceNote,
           tolerance: Number(settings.registerDifferenceLimit ?? 10),
         });
-        return NextResponse.json(result);
+        // A copy of the report to the addresses the administrators set in Configurações. The
+        // register is closed either way; the PDV tells whoever closed whether the copy went out.
+        const closingEmail = await emailClosingReport(result);
+        return NextResponse.json({ ...result, closingEmail });
       }
 
       if (action === "supply" || action === "withdrawal") {

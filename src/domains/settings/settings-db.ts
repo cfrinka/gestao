@@ -73,3 +73,20 @@ export async function updateStoreSettings(
 
   return getStoreSettings();
 }
+
+/**
+ * Who gets a copy of every register closing report by e-mail. Kept apart from the store settings,
+ * which every signed-in user reads (the PDV needs them): these addresses are for administrators.
+ */
+const closingReportRef = () => adminDb.collection("settings").doc("closingReport");
+
+export async function getClosingReportEmails(): Promise<string[]> {
+  const doc = await closingReportRef().get();
+  const emails = doc.exists ? doc.data()?.emails : undefined;
+  return Array.isArray(emails) ? emails.filter((email): email is string => typeof email === "string" && email.length > 0) : [];
+}
+
+export async function setClosingReportEmails(emails: string[], updatedBy: string): Promise<string[]> {
+  await closingReportRef().set({ emails, updatedBy, updatedAt: Timestamp.fromDate(new Date()) });
+  return emails;
+}

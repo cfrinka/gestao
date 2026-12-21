@@ -23,8 +23,9 @@ const nextConfig = {
     minimumCacheTTL: 60 * 60 * 24 * 30,
   },
 
-  // bcryptjs must run as a real Node module on the server, not be bundled.
-  serverExternalPackages: ['bcryptjs'],
+  // These must run as real Node modules on the server, not be bundled. nodemailer and jsPDF send
+  // the register closing report by e-mail (jsPDF's Node build, not the browser one the PDV loads).
+  serverExternalPackages: ['bcryptjs', 'nodemailer', 'jspdf', 'jspdf-autotable'],
 };
 
 export default nextConfig;

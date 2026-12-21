@@ -35,7 +35,8 @@ import { PriceTag } from "@/components/etiqueta/price-tag";
 import { ProductPhoto } from "@/components/etiqueta/product-photo";
 import { todayISO } from "@/lib/dates";
 import { loadPdf } from "@/lib/pdf";
-import type { jsPDF as JsPdfDoc } from "jspdf";
+import { buildClosingReportPdf, closingReportFileName } from "@/lib/export/closing-report-pdf";
+import type { ClosingEmailResult } from "@/domains/cash-register/closing-report-email";
 
 interface ProductSize {
   size: string;
@@ -287,7 +288,12 @@ export default function POSPage() {
   const [closingBalance, setClosingBalance] = useState<number>(0);
   const [openingDenominations, setOpeningDenominations] = useState<DenominationCounts>(() => createEmptyDenominationCounts());
   const [closingDenominations, setClosingDenominations] = useState<DenominationCounts>(() => createEmptyDenominationCounts());
-  const [closingReportData, setClosingReportData] = useState<{ register: CashRegister; orders: Order[] } | null>(null);
+  const [closingReportData, setClosingReportData] = useState<{
+    register: CashRegister;
+    orders: Order[];
+    /** Whether the server e-mailed a copy of this report to the addresses set in Configurações. */
+    closingEmail?: ClosingEmailResult;
+  } | null>(null);
   const [closingNote, setClosingNote] = useState("");
 
   // Store settings for receipt
@@ -640,6 +646,19 @@ export default function POSPage() {
       setClosingReportData(data);
       setShowCloseRegisterModal(false);
       setShowClosingReport(true);
+      const closingEmail = (data as { closingEmail?: ClosingEmailResult }).closingEmail;
+      if (closingEmail?.status === "sent") {
+        toast({
+          title: "Caixa fechado",
+          description: `Cópia do relatório enviada por e-mail para ${closingEmail.recipients} ${closingEmail.recipients === 1 ? "endereço" : "endereços"}.`,
+        });
+      } else if (closingEmail?.status === "failed") {
+        toast({
+          title: "Caixa fechado, mas o e-mail não foi enviado",
+          description: `${closingEmail.error} Salve o PDF para guardar o relatório.`,
+          variant: "destructive",
+        });
+      }
       setCashRegister(null);
       setClosingBalance(0);
       setClosingNote("");
@@ -691,75 +710,10 @@ export default function POSPage() {
   };
 
   const exportClosingReportPDF = async () => {
-    const { jsPDF, autoTable } = await loadPdf();
     if (!closingReportData) return;
-
-    const { register, orders } = closingReportData;
-    const doc = new jsPDF();
-
-    doc.setFontSize(20);
-    doc.text("Relatório de Fechamento de Caixa", 14, 22);
-
-    doc.setFontSize(10);
-    doc.text(`Operador: ${register.userName}`, 14, 32);
-    doc.text(`Abertura: ${new Date(register.openedAt).toLocaleString("pt-BR")}`, 14, 38);
-    doc.text(`Fechamento: ${register.closedAt ? new Date(register.closedAt).toLocaleString("pt-BR") : "-"}`, 14, 44);
-
-    doc.setFontSize(12);
-    doc.text("Resumo do Caixa", 14, 56);
-
-    // Only what went on clients' accounts: a fiado sale's down payment is already in the methods above.
-    const totalFiado = orders.filter(o => o.isPaidLater).reduce((sum, o) => sum + fiadoPortion(o), 0);
-    const totalPersonalizado = orders.reduce((sum, o) => sum + (o.customProductTotal || 0), 0);
-
-    autoTable(doc, {
-      startY: 60,
-      head: [["Descrição", "Valor"]],
-      body: [
-        ["Saldo Inicial", formatCurrency(register.openingBalance)],
-        ["Total em Vendas", formatCurrency(register.totalSales)],
-        ["Diferença de Troca (Entrada)", formatCurrency(register.totalExchangeDifferenceIn || 0)],
-        ["Devolvido em Trocas (Dinheiro)", formatCurrency(register.totalExchangeRefundOut || 0)],
-        ["Dinheiro", formatCurrency(register.totalCash)],
-        ["Débito", formatCurrency(register.totalDebit)],
-        ["Crédito", formatCurrency(register.totalCredit)],
-        ["PIX", formatCurrency(register.totalPix)],
-        ["Fiado", formatCurrency(totalFiado)],
-        ["Personalizado", formatCurrency(totalPersonalizado)],
-        ["Quantidade de Vendas", register.salesCount.toString()],
-        ["Trocas com Diferença", (register.exchangeDifferenceCount || 0).toString()],
-        ["Saldo Final Informado", formatCurrency(register.closingBalance || 0)],
-        ["Saldo Esperado (Inicial + Dinheiro + Troco - Sangria)", formatCurrency(register.expectedCash ?? expectedRegisterCash(register))],
-        ["Diferença", formatCurrency(register.cashDifference ?? registerCashDifference(register, register.closingBalance || 0))],
-        ...(register.differenceNote ? [["Motivo da Diferença", register.differenceNote]] : []),
-      ],
-    });
-
-    const finalY = (doc as JsPdfDoc & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY || 120;
-
-    if (orders.length > 0) {
-      doc.setFontSize(12);
-      doc.text("Vendas Realizadas", 14, finalY + 10);
-
-      autoTable(doc, {
-        startY: finalY + 14,
-        head: [["#", "Horário", "Valor", "Pagamento", "Cliente"]],
-        body: orders.map((order, index) => [
-          (index + 1).toString(),
-          new Date(order.createdAt).toLocaleTimeString("pt-BR"),
-          formatCurrency(order.totalAmount),
-          order.isPaidLater
-            ? [
-                ...(order.downPayments || []).map(p => `${p.method}: ${formatCurrency(p.amount)}`),
-                `FIADO: ${formatCurrency(fiadoPortion(order))}`,
-              ].join(", ")
-            : order.payments.map(p => `${p.method}: ${formatCurrency(p.amount)}`).join(", "),
-          order.clientName || "-",
-        ]),
-      });
-    }
-
-    doc.save(`fechamento-caixa-${todayISO()}.pdf`);
+    // The same report the server e-mails at closing (lib/export/closing-report-pdf.ts).
+    const doc = buildClosingReportPdf(await loadPdf(), closingReportData);
+    doc.save(closingReportFileName(closingReportData.register));
   };
 
   const filteredProducts = products.filter((p) => {
@@ -2904,6 +2858,18 @@ export default function POSPage() {
                     </div>
                   </CardContent>
                 </Card>
+              )}
+
+              {closingReportData.closingEmail?.status === "sent" && (
+                <p className="text-sm text-verde">
+                  Uma cópia deste relatório foi enviada por e-mail para {closingReportData.closingEmail.recipients}{" "}
+                  {closingReportData.closingEmail.recipients === 1 ? "endereço" : "endereços"}.
+                </p>
+              )}
+              {closingReportData.closingEmail?.status === "failed" && (
+                <p className="text-sm font-medium text-vermelho">
+                  A cópia por e-mail não foi enviada: {closingReportData.closingEmail.error} Salve o PDF.
+                </p>
               )}
 
               <div className="flex gap-2">
