@@ -39,11 +39,34 @@ export async function verifyAuth(request: NextRequest): Promise<AuthUser | null>
   if (!authHeader?.startsWith("Bearer ")) {
     return null;
   }
-  const token = authHeader.split("Bearer ")[1];
+  return userFromIdToken(authHeader.split("Bearer ")[1], false);
+}
 
+/** An administrator's one-off sign-in to approve an action on someone else's session. */
+export interface ActionAuthorizer extends AuthUser {
+  /**
+   * Id of the sign-in itself (uid + auth_time, which every token refreshed from it shares), so
+   * the server can accept it only once.
+   */
+  authorizationId: string;
+}
+
+/**
+ * Checks the ID token from an approval sign-in (see admin-authorization.ts on the browser side).
+ * Unlike the session's token this one is also checked against revocation and a disabled account:
+ * it is used once, on the spot, so the extra round trip is worth it.
+ */
+export async function verifyActionAuthorizer(token: string): Promise<ActionAuthorizer | null> {
+  if (!token) return null;
+  const user = await userFromIdToken(token, true);
+  if (!user || !user.authTime) return null;
+  return { ...user, authorizationId: `${user.uid}_${user.authTime}` };
+}
+
+async function userFromIdToken(token: string, checkRevoked: boolean): Promise<AuthUser | null> {
   try {
     // Signature and expiry are checked locally against Google's cached public keys.
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const decodedToken = await adminAuth.verifyIdToken(token, checkRevoked);
     const userData = await getUserAccess(decodedToken.uid);
 
     // A valid Firebase token alone is not access: every account the store uses is created

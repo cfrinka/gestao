@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { EmailAuthProvider, reauthenticateWithCredential } from "firebase/auth";
 import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
+import { adminAuthorizationErrorMessage, getAdminAuthorizationToken } from "@/lib/admin-authorization";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,8 +24,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { useAuth } from "@/contexts/auth-context";
-import { auth } from "@/lib/firebase";
-import { summarizeSales } from "@/domains/orders/sales-summary";
+import { downPaymentTotal, fiadoPortion, summarizeSales } from "@/domains/orders/sales-summary";
 import { Eye, FileSpreadsheet, Banknote, CreditCard, Smartphone, Printer } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { TotalsStrip } from "@/components/etiqueta/totals-strip";
@@ -66,6 +65,8 @@ interface FiadoPayment {
   amount: number;
   method: PaymentMethod["method"];
   createdAt: string;
+  /** Paid at the counter with the sale (its down payment), not later. */
+  atSale?: boolean;
 }
 
 interface Order {
@@ -80,6 +81,8 @@ interface Order {
   clientName?: string;
   customerPhone?: string;
   isPaidLater?: boolean;
+  /** Fiado sale: what was paid at the counter with it (the rest went on the account). */
+  downPayments?: PaymentMethod[];
   amountPaid?: number;
   remainingAmount?: number;
   paymentHistory?: FiadoPayment[];
@@ -87,6 +90,7 @@ interface Order {
   isCancelled?: boolean;
   cancelledAt?: string;
   cancelledBy?: string;
+  cancellationAuthorizedByName?: string;
   cancellationReason?: string;
   /** Not a sale: money received today against an older fiado sale (see fiado-payment.ts). */
   entryType?: "fiado_payment";
@@ -103,7 +107,9 @@ export default function SalesPage() {
   const [savingSaleEdit, setSavingSaleEdit] = useState(false);
   const [cancellingSale, setCancellingSale] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
-  const [cancelPassword, setCancelPassword] = useState("");
+  // The approving administrator's own login, typed at whoever's session is open.
+  const [cancelAdminEmail, setCancelAdminEmail] = useState("");
+  const [cancelAdminPassword, setCancelAdminPassword] = useState("");
   const [editDiscount, setEditDiscount] = useState("0");
   const [editCustomerPhone, setEditCustomerPhone] = useState("");
   const [editPayments, setEditPayments] = useState<Record<PaymentMethod["method"], string>>({
@@ -142,6 +148,8 @@ export default function SalesPage() {
   } = summarizeSales(orders);
 
   const canEditSales = userData?.role === "ADMIN";
+  // Anyone at the counter may start a cancellation; an administrator's login approves it.
+  const canCancelSales = userData?.role === "ADMIN" || userData?.role === "CASHIER";
 
   useEffect(() => {
     if (!selectedOrder) {
@@ -172,7 +180,8 @@ export default function SalesPage() {
     setIsEditingSale(false);
     setCancellingSale(false);
     setCancelReason("");
-    setCancelPassword("");
+    setCancelAdminEmail("");
+    setCancelAdminPassword("");
   }, [selectedOrder]);
 
   const fetchOrders = async (override?: { startDate?: string; endDate?: string }) => {
@@ -268,8 +277,14 @@ export default function SalesPage() {
       .map((payment) => `<tr><td>${paymentLabel[payment.method] || payment.method}</td><td class="right">${formatCurrency(payment.amount)}</td></tr>`)
       .join("");
 
+    const downPaymentRows = (order.downPayments || [])
+      .map((payment) => `<tr><td>${paymentLabel[payment.method] || payment.method}</td><td class="right">${formatCurrency(payment.amount)}</td></tr>`)
+      .join("");
+
     const paymentSection = order.isPaidLater
-      ? `<div class="divider"></div><div class="section muted"><div class="meta"><strong>Pagamento:</strong> Fiado</div></div>`
+      ? downPaymentRows
+        ? `<div class="divider"></div><table><tbody>${downPaymentRows}<tr><td>Fiado</td><td class="right">${formatCurrency(fiadoPortion(order))}</td></tr></tbody></table>`
+        : `<div class="divider"></div><div class="section muted"><div class="meta"><strong>Pagamento:</strong> Fiado</div></div>`
       : (order.payments && order.payments.length > 0
         ? `<div class="divider"></div><table><tbody>${paymentsRows}</tbody></table>`
         : "");
@@ -564,35 +579,45 @@ export default function SalesPage() {
       return;
     }
 
-    const firebaseUser = auth.currentUser;
-    if (!firebaseUser?.email) {
-      toast({ title: "Sessão inválida", description: "Faça login novamente.", variant: "destructive" });
-      return;
-    }
-
-    const trimmedPassword = cancelPassword.trim();
-    if (!trimmedPassword) {
-      toast({ title: "Informe a senha para confirmar", variant: "destructive" });
+    const adminEmail = cancelAdminEmail.trim();
+    if (!adminEmail || !cancelAdminPassword) {
+      toast({ title: "Informe o e-mail e a senha de um administrador", variant: "destructive" });
       return;
     }
 
     setCancellingSale(true);
     try {
-      const credential = EmailAuthProvider.credential(firebaseUser.email, trimmedPassword);
-      await reauthenticateWithCredential(firebaseUser, credential);
-      await firebaseUser.getIdToken(true);
+      // The administrator signs in on the side: whoever is at the counter stays signed in.
+      let authorizerToken: string;
+      try {
+        authorizerToken = await getAdminAuthorizationToken(adminEmail, cancelAdminPassword);
+      } catch (error) {
+        toast({
+          title: "Administrador não confirmado",
+          description: adminAuthorizationErrorMessage(error),
+          variant: "destructive",
+        });
+        return;
+      }
 
       const updated = (await apiPost("/api/orders", {
         orderId: selectedOrder.id,
         reason: cancelReason.trim(),
+        authorizerToken,
       })) as Order;
 
       setSelectedOrder(updated);
       await fetchOrders();
       setIsEditingSale(false);
-      setCancelPassword("");
+      setCancelAdminEmail("");
+      setCancelAdminPassword("");
 
-      toast({ title: "Venda cancelada com sucesso" });
+      toast({
+        title: "Venda cancelada com sucesso",
+        description: updated.cancellationAuthorizedByName
+          ? `Autorizada por ${updated.cancellationAuthorizedByName}.`
+          : undefined,
+      });
     } catch (error) {
       toast({
         title: "Erro ao cancelar venda",
@@ -611,9 +636,15 @@ export default function SalesPage() {
     order.entryType === "fiado_payment" ? (
       <Badge variant="positive">Recebimento fiado · {paymentLabel(order.payments?.[0]?.method || "")}</Badge>
     ) : order.isPaidLater ? (
-      <Badge variant={order.paidAt ? "positive" : "destructive"}>
-        {order.paidAt ? "Fiado pago" : `Fiado · ${formatCurrency(order.remainingAmount ?? order.totalAmount)}`}
-      </Badge>
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {/* What was paid at the counter with the sale, then what went on the account. */}
+        {order.downPayments && order.downPayments.length > 0 && (
+          <span className="text-sm text-ink-2">{order.downPayments.map((p) => paymentLabel(p.method)).join(" + ")} +</span>
+        )}
+        <Badge variant={order.paidAt ? "positive" : "destructive"}>
+          {order.paidAt ? "Fiado pago" : `Fiado · ${formatCurrency(order.remainingAmount ?? order.totalAmount)}`}
+        </Badge>
+      </span>
     ) : order.payments && order.payments.length > 0 ? (
       <span className="text-sm text-ink-2">{order.payments.map((p) => paymentLabel(p.method)).join(" + ")}</span>
     ) : (
@@ -868,6 +899,9 @@ export default function SalesPage() {
                   {selectedOrder.cancelledAt && (
                     <p>Cancelada em: {formatDate(new Date(selectedOrder.cancelledAt))}</p>
                   )}
+                  {selectedOrder.cancellationAuthorizedByName && (
+                    <p>Autorizada por: {selectedOrder.cancellationAuthorizedByName}</p>
+                  )}
                 </div>
               )}
 
@@ -949,15 +983,23 @@ export default function SalesPage() {
                 </div>
               )}
 
-              {canEditSales &&
+              {canCancelSales &&
                 !selectedOrder.isCancelled &&
-                (!selectedOrder.isPaidLater || !(Number(selectedOrder.amountPaid || 0) > 0)) && (
+                // A fiado sale can be cancelled until the client pays something after the sale;
+                // a down payment made with it is undone with it.
+                (!selectedOrder.isPaidLater ||
+                  !(Number(selectedOrder.amountPaid || 0) - downPaymentTotal(selectedOrder) > 0.009)) && (
                 <div className="space-y-3 border border-vermelho/30 bg-vermelho-tint p-3">
-                  <p className="text-sm font-semibold text-vermelho">Cancelar venda <span className="font-normal">· administrador</span></p>
+                  <p className="text-sm font-semibold text-vermelho">Cancelar venda <span className="font-normal">· autorização de administrador</span></p>
                   <p className="text-xs text-vermelho">
                     {selectedOrder.isPaidLater
-                      ? "O cancelamento mantém o histórico da venda, devolve as peças ao estoque e tira o valor do saldo do cliente e dos relatórios."
+                      ? downPaymentTotal(selectedOrder) > 0
+                        ? `O cancelamento mantém o histórico da venda, devolve as peças ao estoque, tira ${formatCurrency(fiadoPortion(selectedOrder))} do saldo do cliente e os ${formatCurrency(downPaymentTotal(selectedOrder))} pagos na hora do caixa e dos relatórios.`
+                        : "O cancelamento mantém o histórico da venda, devolve as peças ao estoque e tira o valor do saldo do cliente e dos relatórios."
                       : "O cancelamento mantém o histórico da venda, mas remove o impacto dela dos números de caixa e relatórios."}
+                  </p>
+                  <p className="text-xs text-vermelho">
+                    Um administrador digita o próprio e-mail e senha para autorizar. Quem está no caixa continua conectado.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1 sm:col-span-2">
@@ -968,13 +1010,32 @@ export default function SalesPage() {
                         onChange={(e) => setCancelReason(e.target.value)}
                       />
                     </div>
-                    <div className="space-y-1 sm:col-span-2">
-                      <Label>Senha do administrador</Label>
+                    {/* The administrator's own login (checked by Firebase, on the side), not the store's
+                        shared "senha do administrador" that PDV and Trocas ask for. Autofill is off so
+                        the browser neither offers the cashier's saved login nor keeps the admin's. */}
+                    <div className="space-y-1">
+                      <Label htmlFor="cancel-admin-email">E-mail do administrador</Label>
                       <Input
+                        id="cancel-admin-email"
+                        type="email"
+                        autoComplete="off"
+                        placeholder="admin@email.com"
+                        value={cancelAdminEmail}
+                        onChange={(e) => setCancelAdminEmail(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="cancel-admin-password">Senha do administrador</Label>
+                      <Input
+                        id="cancel-admin-password"
                         type="password"
-                        placeholder="Digite sua senha para confirmar"
-                        value={cancelPassword}
-                        onChange={(e) => setCancelPassword(e.target.value)}
+                        autoComplete="off"
+                        placeholder="A senha que usa para entrar"
+                        value={cancelAdminPassword}
+                        onChange={(e) => setCancelAdminPassword(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !cancellingSale) void handleCancelSale();
+                        }}
                       />
                     </div>
                     <div className="sm:col-span-2 flex justify-end">
@@ -994,6 +1055,11 @@ export default function SalesPage() {
                         {selectedOrder.paidAt ? 'Venda no fiado · paga' : 'Venda no fiado · em aberto'}
                       </p>
                       <p className="text-sm text-ink-2">Cliente: {selectedOrder.clientName}</p>
+                      {downPaymentTotal(selectedOrder) > 0 && (
+                        <p className="text-xs text-ink-2">
+                          Na compra: {formatCurrency(downPaymentTotal(selectedOrder))} pago na hora · {formatCurrency(fiadoPortion(selectedOrder))} no fiado
+                        </p>
+                      )}
                       <p className="text-xs text-ink-2">
                         Pago {formatCurrency(selectedOrder.amountPaid || 0)} · falta {formatCurrency(selectedOrder.remainingAmount ?? selectedOrder.totalAmount)}
                       </p>
@@ -1027,6 +1093,7 @@ export default function SalesPage() {
                             {p.method === "DEBITO" && "Débito"}
                             {p.method === "CREDITO" && "Crédito"}
                             {p.method === "PIX" && "PIX"}
+                            {p.atSale && <span className="text-ink-3"> · na compra</span>}
                           </TableCell>
                           <TableCell className="text-right">{formatCurrency(p.amount)}</TableCell>
                         </TableRow>

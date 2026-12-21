@@ -1,4 +1,5 @@
 import type { FiadoPaymentListEntry } from "@/domains/orders/orders-db";
+import type { CancellationApproval } from "@/domains/orders/types";
 import type { Order } from "@/lib/db-types";
 
 export interface OrdersRepository {
@@ -9,6 +10,7 @@ export interface OrdersRepository {
     actorId: string;
     actorRole: string;
     reason?: string;
+    authorizedBy: CancellationApproval;
   }): Promise<Order>;
   updateOrder(input: {
     orderId: string;

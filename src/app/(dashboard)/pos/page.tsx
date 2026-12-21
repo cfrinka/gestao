@@ -18,6 +18,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { roundMoney } from "@/lib/money";
 import { formatPhone, isValidPhone, nationalPhone } from "@/lib/phone";
 import { assessFiadoSale, oldestOpenFiadoAt, toFiadoPolicy } from "@/domains/clients/fiado-credit";
+import { fiadoPortion } from "@/domains/orders/sales-summary";
 import { differenceNeedsNote, expectedRegisterCash, registerCashDifference } from "@/domains/cash-register/register-difference";
 import { activeProductDiscount } from "@/domains/checkout/discount-calculator";
 import { priceForPercent } from "@/domains/clearance/clearance";
@@ -116,6 +117,8 @@ interface Order {
   payments: PaymentMethod[];
   createdAt: string;
   isPaidLater?: boolean;
+  /** Fiado sale: what was paid at the counter with it (the rest went on the account). */
+  downPayments?: PaymentMethod[];
   clientName?: string;
   customProductTotal?: number;
 }
@@ -705,7 +708,8 @@ export default function POSPage() {
     doc.setFontSize(12);
     doc.text("Resumo do Caixa", 14, 56);
 
-    const totalFiado = orders.filter(o => o.isPaidLater).reduce((sum, o) => sum + o.totalAmount, 0);
+    // Only what went on clients' accounts: a fiado sale's down payment is already in the methods above.
+    const totalFiado = orders.filter(o => o.isPaidLater).reduce((sum, o) => sum + fiadoPortion(o), 0);
     const totalPersonalizado = orders.reduce((sum, o) => sum + (o.customProductTotal || 0), 0);
 
     autoTable(doc, {
@@ -744,7 +748,12 @@ export default function POSPage() {
           (index + 1).toString(),
           new Date(order.createdAt).toLocaleTimeString("pt-BR"),
           formatCurrency(order.totalAmount),
-          order.isPaidLater ? "FIADO" : order.payments.map(p => `${p.method}: ${formatCurrency(p.amount)}`).join(", "),
+          order.isPaidLater
+            ? [
+                ...(order.downPayments || []).map(p => `${p.method}: ${formatCurrency(p.amount)}`),
+                `FIADO: ${formatCurrency(fiadoPortion(order))}`,
+              ].join(", ")
+            : order.payments.map(p => `${p.method}: ${formatCurrency(p.amount)}`).join(", "),
           order.clientName || "-",
         ]),
       });
@@ -988,7 +997,14 @@ export default function POSPage() {
   const canApplyDiscount = userData?.role === "ADMIN" || userData?.role === "CASHIER";
   const canUsePayLater = userData?.role === "ADMIN" || userData?.role === "CASHIER";
 
+  // With "Vender fiado" on, the payment lines are what the client pays now (R$ 50 in débito on an
+  // R$ 90 sale) and whatever they leave goes on the account (R$ 40). No change on a fiado sale.
+  const paidNow = roundMoney(payments.reduce((sum, p) => sum + p.amount, 0));
+  const fiadoAmount = roundMoney(Math.max(0, total - paidNow));
+  const fiadoNothingLeft = showPayLater && fiadoAmount <= 0.01;
+
   // Fiado needs a reachable client and, past the store's limit or deadline, an administrator.
+  // The rules weigh only what goes on the account.
   const fiadoClient = clients.find((client) => client.id === selectedClientId);
   const fiadoNeedsPhone = Boolean(fiadoClient) && !isValidPhone(fiadoClient?.phone);
   const fiadoBlocks =
@@ -996,7 +1012,7 @@ export default function POSPage() {
       ? assessFiadoSale({
           balance: fiadoStanding.balance,
           oldestOpenAt: fiadoStanding.oldestOpenAt,
-          saleTotal: total,
+          saleTotal: fiadoAmount,
           policy: toFiadoPolicy(storeSettings),
           now: new Date(),
         })
@@ -1090,7 +1106,9 @@ export default function POSPage() {
       const baseRemaining = Math.max(0, subtotal - autoDiscount - effectiveManualDiscount - currentPaid);
 
       let initialAmount = 0;
-      if (method === "PIX" && storeSettings.discounts.pixDiscountEnabled) {
+      // On a fiado sale the cashier types the part paid now; filling in the whole rest would
+      // leave nothing for the account.
+      if (method === "PIX" && storeSettings.discounts.pixDiscountEnabled && !showPayLater) {
         // PIX discount creates circular dependency: total = base - PIX*rate, payment = PIX
         // To have payment = total (no change): PIX = base - PIX*rate → PIX(1+rate) = base → PIX = base/(1+rate)
         const discountRate = storeSettings.discounts.pixDiscountPercent / 100;
@@ -1111,7 +1129,7 @@ export default function POSPage() {
     ));
   };
 
-  const totalPaid = roundMoney(payments.reduce((sum, p) => sum + p.amount, 0));
+  const totalPaid = paidNow;
   const remaining = roundMoney(total - totalPaid);
   const effectiveManualDiscount = canApplyDiscount ? discount : 0;
 
@@ -1358,6 +1376,15 @@ export default function POSPage() {
       return;
     }
 
+    if (fiadoNothingLeft) {
+      toast({
+        title: "Nada fica no fiado",
+        description: "O valor pago agora cobre a venda toda. Tire o fiado e finalize como venda normal.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     if (!cashRegister || cashRegister.status !== "OPEN") {
       pendingCheckoutAction.current = "payLater";
       openRegisterModal();
@@ -1367,6 +1394,8 @@ export default function POSPage() {
 
     setProcessing(true);
     const saleCartId = activeCart.id;
+    // What the client pays now, if anything; the server puts the rest on the account.
+    const downPayments = payments.filter((p) => p.amount > 0);
     const payLaterPayload = {
       items: cart.map((item) => ({
         productId: item.product.id,
@@ -1374,6 +1403,7 @@ export default function POSPage() {
         quantity: item.quantity,
         ...(item.customPrice !== undefined ? { unitPrice: item.customPrice } : {}),
       })),
+      ...(downPayments.length > 0 ? { payments: downPayments } : {}),
       discount: effectiveManualDiscount,
       promoDiscount: totalAutoDiscount,
       clientId: selectedClientId,
@@ -1392,13 +1422,19 @@ export default function POSPage() {
       checkoutAttempt.current = null;
 
       const selectedClient = clients.find(c => c.id === selectedClientId);
+      const orderNumber = `#${order.id.slice(-6).toUpperCase()}`;
+      const onAccount = typeof order.remainingAmount === "number" ? order.remainingAmount : order.totalAmount;
 
       toast({
         title: "Venda fiado registrada!",
-        description: `Pedido #${order.id.slice(-6).toUpperCase()} - ${formatCurrency(order.totalAmount)} para ${selectedClient?.name}`,
+        description:
+          downPayments.length > 0
+            ? `Pedido ${orderNumber} - ${formatCurrency(roundMoney(order.totalAmount - onAccount))} pago agora e ${formatCurrency(onAccount)} no fiado de ${selectedClient?.name}`
+            : `Pedido ${orderNumber} - ${formatCurrency(order.totalAmount)} para ${selectedClient?.name}`,
       });
       closeCart(saleCartId);
       setShowPaymentModal(false);
+      setPayments([]);
       setSelectedClientId("");
       setShowPayLater(false);
       applySaleResult(order);
@@ -2148,16 +2184,37 @@ export default function POSPage() {
                   </div>
                   );
                 })}
-                <dl className="flex items-baseline justify-between border-t border-rule pt-2 text-sm">
-                  <div className="flex gap-2 text-ink-2">
-                    <dt>Pago</dt>
-                    <dd className="font-semibold tabular-nums text-ink">{formatCurrency(totalPaid)}</dd>
-                  </div>
-                  <div className={cn("flex items-baseline gap-2", remaining > 0.01 ? "text-vermelho" : "text-verde")}>
-                    <dt className="font-semibold">{remaining > 0.01 ? "Falta" : "Troco"}</dt>
-                    <dd className="font-tag text-2xl font-extrabold tabular-nums">{formatCurrency(Math.abs(remaining))}</dd>
-                  </div>
-                </dl>
+                {showPayLater ? (
+                  // Fiado: what is paid now and what goes on the account; there is no change.
+                  <dl className="flex items-baseline justify-between border-t border-rule pt-2 text-sm">
+                    <div className="flex gap-2 text-ink-2">
+                      <dt>Pago agora</dt>
+                      <dd className="font-semibold tabular-nums text-ink">{formatCurrency(totalPaid)}</dd>
+                    </div>
+                    <div className={cn("flex items-baseline gap-2", fiadoNothingLeft ? "text-ink-3" : "text-vermelho")}>
+                      <dt className="font-semibold">No fiado</dt>
+                      <dd className="font-tag text-2xl font-extrabold tabular-nums">{formatCurrency(fiadoAmount)}</dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <dl className="flex items-baseline justify-between border-t border-rule pt-2 text-sm">
+                    <div className="flex gap-2 text-ink-2">
+                      <dt>Pago</dt>
+                      <dd className="font-semibold tabular-nums text-ink">{formatCurrency(totalPaid)}</dd>
+                    </div>
+                    <div className={cn("flex items-baseline gap-2", remaining > 0.01 ? "text-vermelho" : "text-verde")}>
+                      <dt className="font-semibold">{remaining > 0.01 ? "Falta" : "Troco"}</dt>
+                      <dd className="font-tag text-2xl font-extrabold tabular-nums">{formatCurrency(Math.abs(remaining))}</dd>
+                    </div>
+                  </dl>
+                )}
+                {fiadoNothingLeft && (
+                  <p className="text-xs font-medium text-vermelho">
+                    {totalPaid > total + 0.01
+                      ? "O valor pago agora passou do total. No fiado não há troco: ajuste os valores."
+                      : "O valor pago agora cobre a venda toda. Tire o fiado e finalize como venda normal."}
+                  </p>
+                )}
               </div>
             )}
 
@@ -2197,7 +2254,11 @@ export default function POSPage() {
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold text-ink">Vender fiado</p>
-                    <p className="text-xs text-ink-3">Paga depois: o valor fica na conta do cliente.</p>
+                    <p className="text-xs text-ink-3">
+                      {showPayLater
+                        ? "Se pagar uma parte agora, escolha a forma acima e digite o valor. O resto fica na conta do cliente."
+                        : "Paga depois: o valor fica na conta do cliente. Dá para pagar uma parte agora."}
+                    </p>
                   </div>
                   <Button
                     variant={showPayLater ? "secondary" : "outline"}
@@ -2277,12 +2338,14 @@ export default function POSPage() {
                 <Button
                   className="flex-1"
                   onClick={confirmPayLater}
-                  disabled={processing || !selectedClientId || (fiadoNeedsPhone && !isValidPhone(fiadoPhone))}
+                  disabled={processing || !selectedClientId || fiadoNothingLeft || (fiadoNeedsPhone && !isValidPhone(fiadoPhone))}
                 >
                   {processing
                     ? "Registrando…"
                     : fiadoBlocks.length === 0
-                      ? "Confirmar fiado"
+                      ? totalPaid > 0
+                        ? `Confirmar · ${formatCurrency(fiadoAmount)} no fiado`
+                        : "Confirmar fiado"
                       : userData?.role === "ADMIN"
                         ? "Vender fiado mesmo assim"
                         : "Pedir senha e vender"}
@@ -2769,7 +2832,7 @@ export default function POSPage() {
                   <div className="flex justify-between text-sm">
                     <span className="font-medium text-vermelho">Fiado</span>
                     <span className="font-medium text-vermelho">
-                      {formatCurrency(closingReportData.orders.filter(o => o.isPaidLater).reduce((sum, o) => sum + o.totalAmount, 0))}
+                      {formatCurrency(closingReportData.orders.filter(o => o.isPaidLater).reduce((sum, o) => sum + fiadoPortion(o), 0))}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">

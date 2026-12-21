@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withAuthorizedRoute } from "@/lib/api/authorized-route";
+import { verifyActionAuthorizer } from "@/lib/auth-api";
 import { OrdersService } from "@/domains/orders/orders-service";
 import { FirestoreOrdersRepository } from "@/domains/orders/firestore-orders-repository";
 import { parseDateParam } from "@/lib/dates";
@@ -32,6 +33,8 @@ interface UpdateOrderBody {
 interface CancelOrderBody {
   orderId?: string;
   reason?: string;
+  /** ID token from the approving administrator's side sign-in (src/lib/admin-authorization.ts). */
+  authorizerToken?: string;
 }
 
 export async function POST(request: NextRequest) {
@@ -39,6 +42,8 @@ export async function POST(request: NextRequest) {
     request,
     async ({ request: authorizedRequest, user }) => {
       const body = (await authorizedRequest.json()) as CancelOrderBody;
+      const authorizer =
+        typeof body.authorizerToken === "string" ? await verifyActionAuthorizer(body.authorizerToken) : null;
 
       const service = new OrdersService(new FirestoreOrdersRepository());
       const cancelledOrder = await service.cancel({
@@ -46,12 +51,19 @@ export async function POST(request: NextRequest) {
         reason: body.reason,
         actorId: user.uid,
         actorRole: user.role,
-        authTime: user.authTime,
+        authorizer: authorizer && {
+          id: authorizer.uid,
+          name: authorizer.name,
+          role: authorizer.role,
+          authTime: authorizer.authTime,
+          authorizationId: authorizer.authorizationId,
+        },
       });
 
       return NextResponse.json(cancelledOrder);
     },
-    { roles: ["ADMIN"], operationName: "Orders POST Cancel" }
+    // A cashier may ask for it at their own register; the service requires an admin's fresh login.
+    { roles: ["ADMIN", "CASHIER"], operationName: "Orders POST Cancel" }
   );
 }
 

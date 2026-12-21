@@ -110,6 +110,8 @@ export interface FiadoPayment {
   receivedByUserId?: string;
   receivedByUserName?: string;
   createdAt: Date;
+  /** Paid at the counter with the sale itself (a fiado sale's down payment), not later. */
+  atSale?: boolean;
 }
 
 export interface Order {
@@ -118,17 +120,28 @@ export interface Order {
   discount: number;
   totalAmount: number;
   cogsTotal?: number;
+  /** A regular sale's payments. Always empty on a fiado sale: see `downPayments`. */
   payments: PaymentMethod[];
   clientId?: string;
   clientName?: string;
   isPaidLater?: boolean;
+  /**
+   * Fiado sale only: what the client paid at the counter with the sale (R$ 50 in débito on an
+   * R$ 90 sale, the other R$ 40 on the account). Also in `paymentHistory` (marked `atSale`) and
+   * counted in `amountPaid`, and recorded as FIADO_PAYMENT movements marked `atSale`.
+   */
+  downPayments?: PaymentMethod[];
   amountPaid?: number;
   remainingAmount?: number;
   paymentHistory?: FiadoPayment[];
   paidAt?: Date;
   isCancelled?: boolean;
   cancelledAt?: Date;
+  /** Who was signed in when the sale was cancelled (a cashier or an admin). */
   cancelledBy?: string;
+  /** The administrator who typed their login to approve the cancellation (set from Dec 2026 on). */
+  cancellationAuthorizedBy?: string;
+  cancellationAuthorizedByName?: string;
   cancellationReason?: string;
   createdById?: string;
   createdByName?: string;

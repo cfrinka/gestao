@@ -35,10 +35,13 @@ export class CheckoutService {
       throw new HttpError(400, "Desconto inválido");
     }
 
-    const receivedPayments = payLater ? [] : normalizePayments(command.payments);
+    // A regular sale: what the customer handed over. A fiado sale: what the client pays now, if
+    // anything (R$ 50 in débito on an R$ 90 sale); the rest of the total goes on the account.
+    const receivedPayments = normalizePayments(command.payments);
     if (!payLater && receivedPayments.length === 0) {
       throw new HttpError(400, "Informe a forma de pagamento");
     }
+    const paidNow = roundMoney(receivedPayments.reduce((sum, payment) => sum + payment.amount, 0));
 
     // Optional on a regular sale; when typed it has to be a number the store can reach.
     const typedPhone = payLater ? "" : String(command.customerPhone ?? "").trim();
@@ -70,11 +73,23 @@ export class CheckoutService {
     const promoDiscount = roundMoney(Number(command.promoDiscount || 0));
     let allowedManualDiscount = roundMoney(requestedDiscount);
 
+    // On a fiado sale only what is not paid now goes on the account, and that is what the fiado
+    // rules weigh. There is no change: the cashier types what the client pays now.
+    let fiadoAmount = 0;
+    if (payLater) {
+      const saleTotal = roundMoney(Math.max(0, subtotal - promoDiscount - allowedManualDiscount));
+      fiadoAmount = roundMoney(saleTotal - paidNow);
+      if (fiadoAmount < -0.01) {
+        throw new HttpError(400, "O valor pago agora passou do total. Na venda com fiado não há troco: ajuste os valores.");
+      }
+      if (fiadoAmount <= 0.01) {
+        throw new HttpError(400, "O valor pago agora cobre a venda toda. Tire o fiado e finalize como venda normal.");
+      }
+    }
+
     // Fiado rules come before the discount check: a refused fiado sale must not use up the
     // cashier's discount authorization.
-    const fiado = payLater
-      ? await this.checkFiado(command, idempotency, roundMoney(Math.max(0, subtotal - promoDiscount - allowedManualDiscount)))
-      : null;
+    const fiado = payLater ? await this.checkFiado(command, idempotency, fiadoAmount) : null;
     if (fiado?.replay) return { status: 200, body: fiado.replay };
 
     if (command.userRole === "CASHIER") {
@@ -107,6 +122,7 @@ export class CheckoutService {
     const result = await this.repository.processCheckout({
       items,
       payments,
+      downPayments: payLater ? receivedPayments : [],
       change,
       discount,
       expectedTotal,

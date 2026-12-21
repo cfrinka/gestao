@@ -45,7 +45,10 @@ export async function GET(request: NextRequest) {
         .where("occurredAt", ">=", Timestamp.fromDate(defaultStart))
         .where("occurredAt", "<=", Timestamp.fromDate(defaultEnd))
         .get();
-      const fiadoDocs = fiadoPaymentsSnapshot.docs.filter((d) => d.data()?.type === "FIADO_PAYMENT");
+      // A down payment made with a fiado sale is part of that sale, already listed (and totalled) above.
+      const fiadoDocs = fiadoPaymentsSnapshot.docs.filter(
+        (d) => d.data()?.type === "FIADO_PAYMENT" && d.data()?.metadata?.atSale !== true
+      );
 
       // Process orders
       const ordersByDay = new Map<string, OrderInfo[]>();

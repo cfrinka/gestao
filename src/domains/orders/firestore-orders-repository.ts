@@ -1,5 +1,6 @@
 import { cancelOrder, getFiadoPaymentEntries, getOrders, updateOrder, type FiadoPaymentListEntry } from "@/domains/orders/orders-db";
 import type { OrdersRepository } from "@/domains/orders/repository";
+import type { CancellationApproval } from "@/domains/orders/types";
 import type { Order } from "@/lib/db-types";
 
 export class FirestoreOrdersRepository implements OrdersRepository {
@@ -16,6 +17,7 @@ export class FirestoreOrdersRepository implements OrdersRepository {
     actorId: string;
     actorRole: string;
     reason?: string;
+    authorizedBy: CancellationApproval;
   }): Promise<Order> {
     return cancelOrder(input);
   }

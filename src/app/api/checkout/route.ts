@@ -105,7 +105,9 @@ export async function POST(request: NextRequest) {
       // Never trust client-supplied prices, subtotal, or promo discount values.
       const items = normalizeCartItems(body.items);
       const payLater = Boolean(body.payLater);
-      const payments = payLater ? [] : normalizePayments(body.payments);
+      // On a fiado sale these are what the client pays at the counter now (an R$ 50 débito on an
+      // R$ 90 sale); the rest goes on the account. A PIX part earns the PIX discount either way.
+      const payments = normalizePayments(body.payments);
       // Prices for the discount math come from the cached catalogue and settings (read at once);
       // the checkout transaction re-reads every product and refuses the sale if a price moved.
       const [catalogue, storeSettings] = await Promise.all([getProductsCached(), getStoreSettingsCached()]);

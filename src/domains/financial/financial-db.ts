@@ -239,7 +239,8 @@ function aggregateMonth(month: string, movements: MovementDoc[]): MonthAggregati
     if (movement.type === "COGS") cogs += amount;
     if (movement.type === "OPERATING_EXPENSE") expenses += amount;
     if (movement.type === "STOCK_PURCHASE") stockPurchases += amount;
-    if (movement.type === "FIADO_PAYMENT") fiadoPayments += amount;
+    // A down payment made with a fiado sale was never owed on the account (reports-service.ts agrees).
+    if (movement.type === "FIADO_PAYMENT" && movement.metadata?.atSale !== true) fiadoPayments += amount;
     if (movement.type === "EXCHANGE_DIFFERENCE") exchangeDifference += amount;
   }
 

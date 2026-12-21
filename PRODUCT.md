@@ -9,7 +9,7 @@ web
 ## Users
 
 - **Admin (owner/manager)**, on a desktop or notebook: registers products and stock, categorizes, manages clients and fiado, suppliers and bills, reads reports and monthly sales, configures discounts, users and store settings.
-- **Caixa (cashier)**, at the shop counter on a PC with keyboard, mouse and a barcode scanner: sells through the PDV, opens and closes the cash register (suprimento, sangria), handles exchanges, receives fiado payments, prints barcodes, checks own commission.
+- **Caixa (cashier)**, at the shop counter on a PC with keyboard, mouse and a barcode scanner: sells through the PDV, opens and closes the cash register (suprimento, sangria), handles exchanges, receives fiado payments, prints barcodes, checks own commission, and cancels a mistaken sale once an admin types their own e-mail and password at the counter (the cashier stays signed in).
 - **Phone use is confirmed** (2026-10-25) for four task groups: checking stock and prices, reading sales and reports, looking up clients and receiving fiado, and selling on the PDV without a scanner. These screens need phone-first layouts; every other screen stays usable on a phone.
 
 ## Product Purpose

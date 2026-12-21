@@ -8,6 +8,7 @@ import { normalizePayments } from "@/domains/checkout/cart-validation";
 import { HttpError, closedMonthError } from "@/lib/api/http-errors";
 import { addDaysISO, endOfStoreDay, startOfStoreDay, toCompetencyMonth, todayISO } from "@/lib/dates";
 import { formatPhone, isValidPhone } from "@/lib/phone";
+import type { CancellationApproval } from "@/domains/orders/types";
 
 function normalizePositivePayments(
   payments: Array<{ method: "DINHEIRO" | "DEBITO" | "CREDITO" | "PIX"; amount: number }>
@@ -61,17 +62,24 @@ export async function cancelOrder(input: {
   actorId: string;
   actorRole: string;
   reason?: string;
+  /** The administrator who typed their login to approve it (may be the same person as the actor). */
+  authorizedBy: CancellationApproval;
 }): Promise<Order> {
-  if (input.actorRole !== "ADMIN") {
-    throw new HttpError(403, "Só administradores podem cancelar vendas");
+  if (input.authorizedBy?.role !== "ADMIN" || !input.authorizedBy.authorizationId) {
+    throw new HttpError(403, "Só um administrador pode autorizar o cancelamento de uma venda.");
   }
 
   const safeReason = String(input.reason || "").trim();
   const orderRef = adminDb.collection("orders").doc(input.orderId);
+  // One admin sign-in approves one cancellation: its token can't be replayed for another sale.
+  const approvalRef = adminDb.collection("actionAuthorizations").doc(input.authorizedBy.authorizationId);
 
   return adminDb.runTransaction(async (tx) => {
     // ── ALL READS FIRST ──
-    const orderSnap = await tx.get(orderRef);
+    const [orderSnap, approvalSnap] = await Promise.all([tx.get(orderRef), tx.get(approvalRef)]);
+    if (approvalSnap.exists) {
+      throw new HttpError(403, "Esta autorização já foi usada. Digite o e-mail e a senha do administrador de novo.");
+    }
     if (!orderSnap.exists) {
       throw new HttpError(404, "Venda não encontrada");
     }
@@ -80,11 +88,15 @@ export async function cancelOrder(input: {
     if (order.isCancelled) {
       throw new HttpError(409, "Esta venda já foi cancelada");
     }
-    // A fiado sale can be cancelled as a whole only while nothing has been received for it;
-    // once the client has paid part of it, items are removed from the client's screen instead,
-    // where the payment already made is kept and credited.
-    const fiadoPaid = roundMoney(Number(order.amountPaid || 0));
-    if (order.isPaidLater && (fiadoPaid > 0 || (order.paymentHistory?.length ?? 0) > 0)) {
+    // A fiado sale can be cancelled as a whole only while nothing has been received for it since
+    // the sale (a down payment made with it is undone with it); once the client has paid part of
+    // it later, items are removed from the client's screen instead, where that payment is kept
+    // and credited.
+    const downPayments = order.isPaidLater ? normalizePositivePayments(order.downPayments || []) : [];
+    const downPaymentTotal = roundMoney(downPayments.reduce((sum, payment) => sum + payment.amount, 0));
+    const fiadoPaidSinceSale = roundMoney(Number(order.amountPaid || 0) - downPaymentTotal);
+    const laterPayments = (order.paymentHistory || []).filter((payment) => payment.atSale !== true);
+    if (order.isPaidLater && (fiadoPaidSinceSale > 0.009 || laterPayments.length > 0)) {
       throw new HttpError(
         409,
         "Esta venda fiado já recebeu pagamento. Remova os itens pelo cadastro do cliente em Clientes e fiado."
@@ -132,6 +144,19 @@ export async function cancelOrder(input: {
       .where("relatedEntity.id", "==", input.orderId)
       .limit(1);
     const cogsMovementSnapshot = await tx.get(cogsMovementQuery);
+
+    // The down payment's own FIADO_PAYMENT movements, zeroed below like the sale's.
+    const downPaymentMovements =
+      downPaymentTotal > 0
+        ? (
+            await tx.get(
+              adminDb
+                .collection("financialMovements")
+                .where("type", "==", "FIADO_PAYMENT")
+                .where("relatedEntity.id", "==", input.orderId)
+            )
+          ).docs.filter((doc) => doc.data().metadata?.atSale === true)
+        : [];
 
     const orderCreatedAt = order.createdAt instanceof Date ? order.createdAt : new Date(order.createdAt);
     const matchingRegister = await findMatchingCashRegister(tx, order, orderCreatedAt);
@@ -190,10 +215,21 @@ export async function cancelOrder(input: {
       }
     }
 
+    const authorizedBy = input.authorizedBy;
+    tx.set(approvalRef, {
+      action: "ORDER_CANCELLATION",
+      adminId: authorizedBy.id,
+      requestedBy: input.actorId,
+      relatedEntity: { kind: "order", id: input.orderId },
+      usedAt: nowTs,
+    });
+
     tx.update(orderRef, {
       isCancelled: true,
       cancelledAt: nowTs,
       cancelledBy: input.actorId,
+      cancellationAuthorizedBy: authorizedBy.id,
+      cancellationAuthorizedByName: authorizedBy.name,
       cancellationReason: safeReason || "Sem motivo informado",
       ...(order.isPaidLater ? { remainingAmount: 0 } : {}),
       updatedAt: nowTs,
@@ -216,6 +252,7 @@ export async function cancelOrder(input: {
           cancelled: true,
           cancelledAt: nowTs,
           cancelledBy: input.actorId,
+          cancellationAuthorizedBy: authorizedBy.id,
           cancellationReason: safeReason || "Sem motivo informado",
         },
       });
@@ -229,6 +266,21 @@ export async function cancelOrder(input: {
           cancelled: true,
           cancelledAt: nowTs,
           cancelledBy: input.actorId,
+          cancellationAuthorizedBy: authorizedBy.id,
+        },
+      });
+    }
+
+    for (const movement of downPaymentMovements) {
+      tx.update(movement.ref, {
+        amount: 0,
+        metadata: {
+          ...(movement.data().metadata || {}),
+          cancelled: true,
+          cancelledAt: nowTs,
+          cancelledBy: input.actorId,
+          cancellationAuthorizedBy: authorizedBy.id,
+          originalAmount: Number(movement.data().amount || 0),
         },
       });
     }
@@ -238,13 +290,17 @@ export async function cancelOrder(input: {
     // running totals are safe to adjust; a cancellation against an already-closed
     // register is still recorded (via the audit log below) but doesn't rewrite it.
     const registerStatus = matchingRegister?.data()?.status;
-    // A fiado sale never added anything to the register, so cancelling it takes nothing out.
-    const canAdjustRegister = !order.isPaidLater && Boolean(matchingRegister) && registerStatus === "OPEN";
+    // What the sale put in the register: a regular sale's payments, or a fiado sale's down
+    // payment (a fiado sale with nothing paid at the counter added nothing to it).
+    const registerPayments = order.isPaidLater ? downPayments : currentPayments;
+    const registerTotal = order.isPaidLater ? downPaymentTotal : currentTotal;
+    const canAdjustRegister =
+      (!order.isPaidLater || downPaymentTotal > 0) && Boolean(matchingRegister) && registerStatus === "OPEN";
 
-    if (canAdjustRegister && matchingRegister && currentTotal > 0) {
-      const currentByMethod = paymentAmountByMethod(currentPayments);
+    if (canAdjustRegister && matchingRegister && registerTotal > 0) {
+      const currentByMethod = paymentAmountByMethod(registerPayments);
       tx.update(matchingRegister.ref, {
-        totalSales: FieldValue.increment(-currentTotal),
+        totalSales: FieldValue.increment(-registerTotal),
         totalCash: FieldValue.increment(-currentByMethod.DINHEIRO),
         totalDebit: FieldValue.increment(-currentByMethod.DEBITO),
         totalCredit: FieldValue.increment(-currentByMethod.CREDITO),
@@ -262,11 +318,13 @@ export async function cancelOrder(input: {
       relatedEntity: { kind: "order", id: input.orderId },
       payload: {
         reason: safeReason || "Sem motivo informado",
+        authorizedBy: { id: authorizedBy.id, name: authorizedBy.name },
         originalTotalAmount: currentTotal,
-        originalPayments: currentPayments,
+        originalPayments: registerPayments,
+        ...(downPaymentTotal > 0 ? { downPaymentReversed: downPaymentTotal } : {}),
         matchingRegisterId: matchingRegister?.id || null,
         registerAdjusted: canAdjustRegister,
-        registerAlreadyClosed: Boolean(matchingRegister) && !canAdjustRegister,
+        registerAlreadyClosed: Boolean(matchingRegister) && registerStatus !== "OPEN",
       },
     });
 
@@ -277,6 +335,8 @@ export async function cancelOrder(input: {
       isCancelled: true,
       cancelledAt: now,
       cancelledBy: input.actorId,
+      cancellationAuthorizedBy: authorizedBy.id,
+      cancellationAuthorizedByName: authorizedBy.name,
       cancellationReason: safeReason || "Sem motivo informado",
     };
   });
@@ -518,6 +578,8 @@ export async function getFiadoPaymentEntries(startDate?: Date, endDate?: Date): 
         ({ id: doc.id, ...convertTimestamp<Record<string, unknown>>(doc.data()) }) as FiadoPaymentMovement
     )
     .filter((movement) => movement.type === "FIADO_PAYMENT")
+    // A down payment made with the sale is shown on the sale itself, not as a separate receipt.
+    .filter((movement) => (movement.metadata as Record<string, unknown> | undefined)?.atSale !== true)
     .map((movement) => {
       const metadata = (movement.metadata as Record<string, unknown>) || {};
       const amount = roundMoney(Number(movement.amount || 0));

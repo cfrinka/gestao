@@ -55,6 +55,9 @@ function paymentAmount(payments: PaymentMethod[], method: PaymentMethod["method"
 
 export async function processCheckout(input: ProcessCheckoutInput): Promise<CheckoutResult> {
   const { items, payments, change, discount, expectedTotal, clientId, payLater, idempotency } = input;
+  // A fiado sale's down payment: paid at the counter now, the rest goes on the client's account.
+  const downPayments = payLater ? input.downPayments || [] : [];
+  const paidAtSale = roundMoney(downPayments.reduce((sum, payment) => sum + payment.amount, 0));
 
   if (input.createdByRole !== "ADMIN" && input.createdByRole !== "CASHIER") {
     throw new HttpError(403, "Seu perfil não pode registrar vendas");
@@ -209,6 +212,22 @@ export async function processCheckout(input: ProcessCheckoutInput): Promise<Chec
       throw new HttpError(409, "O preço de algum produto mudou. Atualize a tela e refaça a venda.");
     }
 
+    const fiadoAmount = roundMoney(totalAmount - paidAtSale);
+    if (payLater && fiadoAmount <= 0.01) {
+      throw new HttpError(400, "O valor pago agora cobre a venda toda. Tire o fiado e finalize como venda normal.");
+    }
+    // The down payment is the client's first payment on this fiado sale, made with it: it shows
+    // in their payment history and in amountPaid like any later payment, marked as made at sale.
+    const downPaymentHistory = downPayments.map((payment) => ({
+      id: `pay_${now.getTime()}_${orderRef.id}_${payment.method}`,
+      amount: payment.amount,
+      method: payment.method,
+      receivedByUserId: input.createdById,
+      receivedByUserName: input.createdByName,
+      createdAt: nowTs,
+      atSale: true,
+    }));
+
     tx.set(orderRef, {
       subtotal,
       discount,
@@ -228,9 +247,10 @@ export async function processCheckout(input: ProcessCheckoutInput): Promise<Chec
       ...(clientName ? { clientName } : {}),
       ...(payLater && {
         isPaidLater: true,
-        amountPaid: 0,
-        remainingAmount: totalAmount,
-        paymentHistory: [],
+        amountPaid: paidAtSale,
+        remainingAmount: fiadoAmount,
+        paymentHistory: downPaymentHistory,
+        ...(paidAtSale > 0 ? { downPayments } : {}),
       }),
       createdAt: nowTs,
     });
@@ -251,8 +271,38 @@ export async function processCheckout(input: ProcessCheckoutInput): Promise<Chec
           method: mapOrderPaymentMethodToFinancial(payment.method),
           amount: payment.amount,
         })),
+        // The part of a fiado sale paid now (its own FIADO_PAYMENT movements below carry the cash).
+        ...(paidAtSale > 0 ? { downPayment: paidAtSale } : {}),
       },
     });
+
+    // The down payment is cash like any fiado payment: the cash-flow, payment-mix and aging
+    // reports read it from these movements. `atSale` keeps it out of the list of later receipts.
+    for (const payment of downPayments) {
+      tx.set(adminDb.collection("financialMovements").doc(), {
+        type: "FIADO_PAYMENT",
+        direction: "IN",
+        amount: payment.amount,
+        paymentMethod: mapOrderPaymentMethodToFinancial(payment.method),
+        relatedEntity: { kind: "order", id: orderRef.id },
+        occurredAt: nowTs,
+        competencyMonth,
+        createdBy: clientId,
+        metadata: {
+          clientId,
+          clientName: clientName || "Cliente",
+          description: `Entrada da compra de ${clientName || "cliente"}`,
+          orderId: orderRef.id,
+          isFullPayment: false,
+          remainingBefore: totalAmount,
+          remainingAfter: fiadoAmount,
+          receivedByUserId: input.createdById,
+          receivedByUserName: input.createdByName,
+          cashRegisterId,
+          atSale: true,
+        },
+      });
+    }
 
     tx.set(cogsMovementRef, {
       type: "COGS",
@@ -291,23 +341,26 @@ export async function processCheckout(input: ProcessCheckoutInput): Promise<Chec
     const registerData = registerDoc.data() as Record<string, unknown>;
     const registerAfter: Record<string, unknown> = { id: cashRegisterId, ...convertTimestamp<Record<string, unknown>>(registerData) };
 
-    if (payLater) {
-      if (clientRef) {
-        // A phone typed at the counter fills a missing one; it never replaces a valid number.
-        const savePhone = input.clientPhone && !isValidPhone(clientSnap?.data()?.phone);
-        tx.update(clientRef, {
-          balance: FieldValue.increment(totalAmount),
-          ...(savePhone ? { phone: input.clientPhone } : {}),
-          updatedAt: nowTs,
-        });
-      }
-    } else {
+    if (payLater && clientRef) {
+      // A phone typed at the counter fills a missing one; it never replaces a valid number.
+      const savePhone = input.clientPhone && !isValidPhone(clientSnap?.data()?.phone);
+      tx.update(clientRef, {
+        balance: FieldValue.increment(fiadoAmount),
+        ...(savePhone ? { phone: input.clientPhone } : {}),
+        updatedAt: nowTs,
+      });
+    }
+
+    // The register takes what came in at the counter: the whole sale, or a fiado sale's down
+    // payment. A fiado sale with nothing paid now adds nothing to it.
+    if (!payLater || paidAtSale > 0) {
+      const taken = payLater ? downPayments : payments;
       const increments = {
-        totalSales: totalAmount,
-        totalCash: paymentAmount(payments, "DINHEIRO"),
-        totalDebit: paymentAmount(payments, "DEBITO"),
-        totalCredit: paymentAmount(payments, "CREDITO"),
-        totalPix: paymentAmount(payments, "PIX"),
+        totalSales: payLater ? paidAtSale : totalAmount,
+        totalCash: paymentAmount(taken, "DINHEIRO"),
+        totalDebit: paymentAmount(taken, "DEBITO"),
+        totalCredit: paymentAmount(taken, "CREDITO"),
+        totalPix: paymentAmount(taken, "PIX"),
         salesCount: 1,
       };
       tx.update(
@@ -333,7 +386,14 @@ export async function processCheckout(input: ProcessCheckoutInput): Promise<Chec
       isCancelled: false,
       ...(clientId ? { clientId } : {}),
       ...(clientName ? { clientName } : {}),
-      ...(payLater ? { isPaidLater: true, amountPaid: 0, remainingAmount: totalAmount } : {}),
+      ...(payLater
+        ? {
+            isPaidLater: true,
+            amountPaid: paidAtSale,
+            remainingAmount: fiadoAmount,
+            ...(paidAtSale > 0 ? { downPayments } : {}),
+          }
+        : {}),
       createdById: input.createdById,
       createdByName: input.createdByName,
       createdAt: now,

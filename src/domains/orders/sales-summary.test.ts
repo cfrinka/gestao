@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  downPaymentTotal,
+  fiadoPortion,
   salePaymentLabel,
   salePieceCount,
   saleStatus,
@@ -47,6 +49,22 @@ describe("summarizeSales", () => {
     expect(summary.averageTicket).toBe(175);
   });
 
+  it("counts a fiado sale's down payment as received with the sale, and only the rest as outstanding", () => {
+    // R$ 90: R$ 50 in débito at the counter, R$ 40 on the account. No separate receipt entry
+    // comes for the R$ 50 (getFiadoPaymentEntries leaves at-sale payments out).
+    const summary = summarizeSales([
+      sale({
+        totalAmount: 90,
+        isPaidLater: true,
+        payments: [],
+        downPayments: [{ method: "DEBITO", amount: 50 }],
+        amountPaid: 50,
+        remainingAmount: 40,
+      }),
+    ]);
+    expect(summary).toMatchObject({ saleCount: 1, totalSold: 90, totalReceived: 50, fiadoReceived: 0, fiadoOutstanding: 40 });
+  });
+
   it("adds fiado receipts to the received total without counting them as sales", () => {
     const summary = summarizeSales([
       sale({ totalAmount: 120 }),
@@ -92,10 +110,33 @@ describe("salePaymentLabel", () => {
     ).toBe("Dinheiro + Crédito");
   });
 
+  it("says Fiado, with what was paid at the counter first on a split fiado sale", () => {
+    expect(salePaymentLabel(sale({ isPaidLater: true, payments: [] }))).toBe("Fiado");
+    expect(
+      salePaymentLabel(sale({ isPaidLater: true, payments: [], downPayments: [{ method: "DEBITO", amount: 50 }] }))
+    ).toBe("Débito + Fiado");
+  });
+
   it("labels fiado and missing payments", () => {
     expect(salePaymentLabel(sale({ isPaidLater: true }))).toBe("Fiado");
     expect(salePaymentLabel(sale({ payments: [] }))).toBe("—");
     expect(salePaymentLabel(sale({ payments: undefined }))).toBe("—");
+  });
+});
+
+describe("downPaymentTotal and fiadoPortion", () => {
+  it("split a fiado sale into what was paid now and what went on the account", () => {
+    const split = sale({
+      totalAmount: 90,
+      isPaidLater: true,
+      downPayments: [
+        { method: "DINHEIRO", amount: 20.1 },
+        { method: "PIX", amount: 29.9 },
+      ],
+    });
+    expect(downPaymentTotal(split)).toBe(50);
+    expect(fiadoPortion(split)).toBe(40);
+    expect(fiadoPortion(sale({ totalAmount: 90, isPaidLater: true }))).toBe(90);
   });
 });
 

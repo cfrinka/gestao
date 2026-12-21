@@ -52,11 +52,21 @@ export class OrdersService {
       throw new HttpError(400, "orderId is required");
     }
 
-    const authTime = Number(command.authTime || 0);
+    // Whoever is at the counter asks; an administrator approves by typing their own login, which
+    // the browser turns into a fresh token without touching the counter's session.
+    const authorizer = command.authorizer;
+    if (!authorizer) {
+      throw new HttpError(403, "Login do administrador não confirmado. Digite o e-mail e a senha de um administrador.");
+    }
+    if (authorizer.role !== "ADMIN") {
+      throw new HttpError(403, "Só um administrador pode autorizar o cancelamento de uma venda.");
+    }
+
+    const authTime = Number(authorizer.authTime || 0);
     const nowInSeconds = Math.floor(Date.now() / 1000);
     const isRecentAuth = authTime > 0 && nowInSeconds - authTime <= RECENT_AUTH_WINDOW_SECONDS;
     if (!isRecentAuth) {
-      throw new HttpError(401, "Confirmação de senha expirada. Informe a senha novamente para cancelar a venda.");
+      throw new HttpError(403, "A autorização do administrador expirou. Digite o e-mail e a senha de novo.");
     }
 
     return this.repository.cancelOrder({
@@ -64,6 +74,12 @@ export class OrdersService {
       reason: (command.reason || "").trim(),
       actorId: command.actorId,
       actorRole: command.actorRole,
+      authorizedBy: {
+        id: authorizer.id,
+        name: authorizer.name,
+        role: authorizer.role,
+        authorizationId: authorizer.authorizationId,
+      },
     });
   }
 

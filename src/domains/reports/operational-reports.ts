@@ -257,8 +257,10 @@ export function computeFiadoCollection(
     const orders = ordersByClient.get(client.id) ?? [];
     const open = orders.filter(isOpenFiadoOrder);
     const oldest = oldestOpenFiadoAt(open);
+    // Paying off the account, not a down payment made with a new purchase.
     const lastPayment = orders
       .flatMap((order) => (Array.isArray(order.paymentHistory) ? order.paymentHistory : []))
+      .filter((payment) => (payment as { atSale?: boolean }).atSale !== true)
       .map((payment) => toDate(payment.createdAt))
       .filter((d): d is Date => Boolean(d))
       .sort((a, b) => b.getTime() - a.getTime())[0];

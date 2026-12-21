@@ -12,6 +12,8 @@ export interface SummarizableSale {
   items?: { quantity?: number }[];
   payments?: { method: SalePaymentMethod; amount: number }[];
   isPaidLater?: boolean;
+  /** Venda fiado: o que o cliente pagou no balcão junto com a venda (o resto ficou na conta). */
+  downPayments?: { method: SalePaymentMethod; amount: number }[];
   amountPaid?: number;
   remainingAmount?: number;
   paidAt?: string;
@@ -29,9 +31,10 @@ export interface SalesSummary {
   cancelledCount: number;
   totalSold: number;
   /**
-   * Dinheiro que entrou no período: vendas pagas na hora mais os recebimentos de fiado.
-   * Uma venda fiado só entra por meio dos seus recebimentos, datados de quando o dinheiro
-   * chegou; nunca pelo amountPaid acumulado do pedido, que contaria o mesmo valor duas vezes.
+   * Dinheiro que entrou no período: vendas pagas na hora, a entrada paga no balcão das vendas
+   * fiado e os recebimentos de fiado. Uma venda fiado só entra pela entrada e pelos seus
+   * recebimentos, datados de quando o dinheiro chegou; nunca pelo amountPaid acumulado do
+   * pedido, que contaria o mesmo valor duas vezes.
    */
   totalReceived: number;
   /** Parte de totalReceived que veio de recebimentos de fiado. */
@@ -41,10 +44,21 @@ export interface SalesSummary {
   averageTicket: number;
 }
 
-const amountOf = (sale: SummarizableSale) =>
+const amountOf = (sale: { totalAmount: number }) =>
   typeof sale.totalAmount === "number" && Number.isFinite(sale.totalAmount) ? sale.totalAmount : 0;
 
 export const isFiadoReceipt = (sale: SummarizableSale) => sale.entryType === "fiado_payment";
+
+/** O que foi pago no balcão junto com uma venda fiado (zero numa venda fiado sem entrada). */
+export function downPaymentTotal(sale: { downPayments?: { amount: number }[] }): number {
+  const total = (sale.downPayments || []).reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+  return Math.round(total * 100) / 100;
+}
+
+/** A parte da venda que ficou na conta do cliente quando ela foi feita. */
+export function fiadoPortion(sale: { totalAmount: number; downPayments?: { amount: number }[] }): number {
+  return Math.max(0, Math.round((amountOf(sale) - downPaymentTotal(sale)) * 100) / 100);
+}
 
 export function summarizeSales(sales: SummarizableSale[]): SalesSummary {
   let saleCount = 0;
@@ -78,6 +92,8 @@ export function summarizeSales(sales: SummarizableSale[]): SalesSummary {
       continue;
     }
 
+    // A entrada entrou no caixa com a venda (ela não aparece como recebimento de fiado).
+    totalReceived += downPaymentTotal(sale);
     if (typeof sale.remainingAmount === "number") fiadoOutstanding += sale.remainingAmount;
     else if (!sale.paidAt) fiadoOutstanding += total;
   }
@@ -101,12 +117,12 @@ export const PAYMENT_METHOD_LABEL: Record<SalePaymentMethod, string> = {
   PIX: "PIX",
 };
 
-/** "Dinheiro + PIX", "Fiado" ou "—" quando a venda não tem pagamento registrado. */
+/** "Dinheiro + PIX", "Fiado", "Débito + Fiado" ou "—" quando a venda não tem pagamento registrado. */
 export function salePaymentLabel(sale: SummarizableSale): string {
-  if (sale.isPaidLater) return "Fiado";
-  const methods = Array.from(new Set((sale.payments || []).map((p) => p.method)));
-  if (methods.length === 0) return "—";
-  return methods.map((method) => PAYMENT_METHOD_LABEL[method] || method).join(" + ");
+  const paid = sale.isPaidLater ? sale.downPayments || [] : sale.payments || [];
+  const labels = Array.from(new Set(paid.map((p) => p.method))).map((method) => PAYMENT_METHOD_LABEL[method] || method);
+  if (sale.isPaidLater) labels.push("Fiado");
+  return labels.length === 0 ? "—" : labels.join(" + ");
 }
 
 export type SaleStatus = "Paga" | "Fiado pendente" | "Fiado quitado" | "Cancelada";

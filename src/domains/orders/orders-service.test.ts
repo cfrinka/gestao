@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { OrdersService } from "./orders-service";
 import type { OrdersRepository } from "./repository";
+import type { CancelOrderCommand, CancellationAuthorizer } from "./types";
 import type { FiadoPaymentListEntry } from "./orders-db";
 import type { Order } from "@/lib/db-types";
 import { HttpError } from "@/lib/api/http-errors";
@@ -15,7 +16,7 @@ class FakeOrdersRepository implements OrdersRepository {
   getOrdersMock = vi.fn(async (_startDate?: Date, _endDate?: Date): Promise<Order[]> => []);
   getFiadoPaymentsMock = vi.fn(async (_startDate?: Date, _endDate?: Date): Promise<FiadoPaymentListEntry[]> => []);
   cancelOrderMock = vi.fn(
-    async (input: { orderId: string; actorId: string; actorRole: string; reason?: string }): Promise<Order> => ({
+    async (input: Parameters<OrdersRepository["cancelOrder"]>[0]): Promise<Order> => ({
       id: input.orderId,
       subtotal: 100,
       discount: 0,
@@ -59,45 +60,104 @@ class FakeOrdersRepository implements OrdersRepository {
 const recentAuthTime = Math.floor(Date.now() / 1000);
 const staleAuthTime = recentAuthTime - 10 * 60; // 10 minutes ago, outside the 5-minute window
 
+/** Graci typing her login at the counter a moment ago. */
+const adminApproval = (overrides: Partial<CancellationAuthorizer> = {}): CancellationAuthorizer => ({
+  id: "admin-1",
+  name: "Graci",
+  role: "ADMIN",
+  authTime: recentAuthTime,
+  authorizationId: `admin-1_${recentAuthTime}`,
+  ...overrides,
+});
+
+/** Maria Eduarda, a cashier, is signed in at the register. */
+const cashierCancel = (overrides: Partial<CancelOrderCommand> = {}): CancelOrderCommand => ({
+  orderId: "order-1",
+  actorId: "cashier-1",
+  actorRole: "CASHIER",
+  authorizer: adminApproval(),
+  ...overrides,
+});
+
 describe("OrdersService.cancel", () => {
   it("rejects a missing orderId", async () => {
     const service = new OrdersService(new FakeOrdersRepository());
-    await expect(
-      service.cancel({ orderId: "", actorId: "admin-1", actorRole: "ADMIN", authTime: recentAuthTime })
-    ).rejects.toThrow(HttpError);
+    await expect(service.cancel(cashierCancel({ orderId: "" }))).rejects.toThrow(HttpError);
   });
 
-  it("rejects stale re-authentication", async () => {
-    const service = new OrdersService(new FakeOrdersRepository());
-    await expect(
-      service.cancel({ orderId: "order-1", actorId: "admin-1", actorRole: "ADMIN", authTime: staleAuthTime })
-    ).rejects.toMatchObject({ statusCode: 401 });
-  });
-
-  it("rejects when authTime is missing entirely", async () => {
-    const service = new OrdersService(new FakeOrdersRepository());
-    await expect(
-      service.cancel({ orderId: "order-1", actorId: "admin-1", actorRole: "ADMIN" })
-    ).rejects.toMatchObject({ statusCode: 401 });
-  });
-
-  it("cancels with recent auth and calls the repository", async () => {
+  it("refuses without an administrator's sign-in", async () => {
     const repo = new FakeOrdersRepository();
     const service = new OrdersService(repo);
-    const result = await service.cancel({
-      orderId: "order-1",
-      reason: "test",
-      actorId: "admin-1",
-      actorRole: "ADMIN",
-      authTime: recentAuthTime,
-    });
+    await expect(service.cancel(cashierCancel({ authorizer: null }))).rejects.toMatchObject({ statusCode: 403 });
+    expect(repo.cancelOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the login typed in belongs to a cashier (even the one at the counter)", async () => {
+    const repo = new FakeOrdersRepository();
+    const service = new OrdersService(repo);
+    await expect(
+      service.cancel(cashierCancel({ authorizer: adminApproval({ id: "cashier-1", name: "Maria Eduarda", role: "CASHIER" }) }))
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(repo.cancelOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a stale administrator sign-in", async () => {
+    const service = new OrdersService(new FakeOrdersRepository());
+    await expect(
+      service.cancel(cashierCancel({ authorizer: adminApproval({ authTime: staleAuthTime }) }))
+    ).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("refuses an administrator sign-in with no auth time", async () => {
+    const service = new OrdersService(new FakeOrdersRepository());
+    await expect(
+      service.cancel(cashierCancel({ authorizer: adminApproval({ authTime: undefined }) }))
+    ).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("lets a cashier cancel with a fresh admin approval, recording both people", async () => {
+    const repo = new FakeOrdersRepository();
+    const service = new OrdersService(repo);
+    const result = await service.cancel(cashierCancel({ reason: " lançada em dobro " }));
     expect(repo.cancelOrderMock).toHaveBeenCalledWith({
       orderId: "order-1",
-      reason: "test",
-      actorId: "admin-1",
-      actorRole: "ADMIN",
+      reason: "lançada em dobro",
+      actorId: "cashier-1",
+      actorRole: "CASHIER",
+      authorizedBy: { id: "admin-1", name: "Graci", role: "ADMIN", authorizationId: `admin-1_${recentAuthTime}` },
     });
     expect(result.isCancelled).toBe(true);
+  });
+
+  it("accepts any administrator's approval, not only the person signed in", async () => {
+    const repo = new FakeOrdersRepository();
+    const service = new OrdersService(repo);
+    // Admin 1 is signed in; admin 2 types their login. And at a cashier's register, admin 3.
+    await service.cancel(
+      cashierCancel({
+        actorId: "admin-1",
+        actorRole: "ADMIN",
+        authorizer: adminApproval({ id: "admin-2", name: "Admin Dois", authorizationId: `admin-2_${recentAuthTime}` }),
+      })
+    );
+    await service.cancel(
+      cashierCancel({
+        authorizer: adminApproval({ id: "admin-3", name: "Admin Três", authorizationId: `admin-3_${recentAuthTime}` }),
+      })
+    );
+    expect(repo.cancelOrderMock.mock.calls.map(([input]) => [input.actorId, input.authorizedBy.id])).toEqual([
+      ["admin-1", "admin-2"],
+      ["cashier-1", "admin-3"],
+    ]);
+  });
+
+  it("lets an admin approve on their own session", async () => {
+    const repo = new FakeOrdersRepository();
+    const service = new OrdersService(repo);
+    await service.cancel(cashierCancel({ actorId: "admin-1", actorRole: "ADMIN" }));
+    expect(repo.cancelOrderMock).toHaveBeenCalledWith(
+      expect.objectContaining({ actorId: "admin-1", authorizedBy: expect.objectContaining({ id: "admin-1" }) })
+    );
   });
 
   it("passes the repository's own HttpError through with its status and message", async () => {
@@ -105,9 +165,10 @@ describe("OrdersService.cancel", () => {
     repo.cancelOrderMock.mockRejectedValueOnce(new HttpError(409, "Esta venda já foi cancelada"));
     const service = new OrdersService(repo);
 
-    await expect(
-      service.cancel({ orderId: "order-1", actorId: "admin-1", actorRole: "ADMIN", authTime: recentAuthTime })
-    ).rejects.toMatchObject({ statusCode: 409, message: "Esta venda já foi cancelada" });
+    await expect(service.cancel(cashierCancel())).rejects.toMatchObject({
+      statusCode: 409,
+      message: "Esta venda já foi cancelada",
+    });
   });
 
   it("does not turn an unexpected repository error into a client-facing message", async () => {
@@ -115,9 +176,7 @@ describe("OrdersService.cancel", () => {
     repo.cancelOrderMock.mockRejectedValueOnce(new Error("firestore internals"));
     const service = new OrdersService(repo);
 
-    const error = await service
-      .cancel({ orderId: "order-1", actorId: "admin-1", actorRole: "ADMIN", authTime: recentAuthTime })
-      .catch((e: unknown) => e);
+    const error = await service.cancel(cashierCancel()).catch((e: unknown) => e);
     expect(error).not.toBeInstanceOf(HttpError);
   });
 });

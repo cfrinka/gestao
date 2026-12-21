@@ -125,10 +125,19 @@ export async function getClientPendingOrders(clientId: string): Promise<Order[]>
     }));
 
     const paymentHistory: FiadoPayment[] = Array.isArray(order.paymentHistory)
-      ? (order.paymentHistory as unknown as Array<{ id: string; amount: number; method: PaymentMethod["method"]; createdAt: unknown }>).map((entry) => ({
+      ? (order.paymentHistory as unknown as Array<{
+          id: string;
+          amount: number;
+          method: PaymentMethod["method"];
+          createdAt: unknown;
+          receivedByUserName?: string;
+          atSale?: boolean;
+        }>).map((entry) => ({
           id: entry.id,
           amount: entry.amount,
           method: entry.method,
+          ...(entry.receivedByUserName ? { receivedByUserName: entry.receivedByUserName } : {}),
+          ...(entry.atSale ? { atSale: true } : {}),
           createdAt:
             entry.createdAt && typeof entry.createdAt === "object" && "toDate" in (entry.createdAt as object)
               ? (entry.createdAt as { toDate: () => Date }).toDate()

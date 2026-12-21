@@ -160,19 +160,99 @@ describe("CheckoutService — pay later", () => {
   it("rejects payLater when the client doesn't exist", async () => {
     const service = new CheckoutService(new FakeCheckoutRepository());
     await expect(
-      service.execute(baseCommand({ payLater: true, clientId: "missing-client", userRole: "ADMIN" }))
+      service.execute(baseCommand({ payLater: true, payments: [], clientId: "missing-client", userRole: "ADMIN" }))
     ).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it("hands the client to the single checkout transaction, with no payments", async () => {
     const repo = new FakeCheckoutRepository();
     const service = new CheckoutService(repo);
-    const result = await service.execute(baseCommand({ payLater: true, clientId: "client-1", userRole: "CASHIER" }));
+    const result = await service.execute(
+      baseCommand({ payLater: true, payments: [], clientId: "client-1", userRole: "CASHIER" })
+    );
 
     expect(result.status).toBe(201);
     expect(repo.processCheckoutMock).toHaveBeenCalledWith(
-      expect.objectContaining({ clientId: "client-1", payLater: true, payments: [], change: 0 })
+      expect.objectContaining({ clientId: "client-1", payLater: true, payments: [], downPayments: [], change: 0 })
     );
+  });
+});
+
+describe("CheckoutService — fiado with part paid now", () => {
+  // An R$ 90 sale: R$ 50 in débito at the counter, R$ 40 on the client's account.
+  const split = (overrides: Partial<CheckoutCommand> = {}) =>
+    baseCommand({
+      payLater: true,
+      clientId: "client-1",
+      subtotal: 90,
+      payments: [{ method: "DEBITO", amount: 50 }],
+      ...overrides,
+    });
+
+  it("passes what was paid now as the down payment, never as the sale's payments or change", async () => {
+    const repo = new FakeCheckoutRepository();
+    const result = await new CheckoutService(repo).execute(split());
+    expect(result.status).toBe(201);
+    expect(repo.processCheckoutMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payLater: true,
+        expectedTotal: 90,
+        payments: [],
+        downPayments: [{ method: "DEBITO", amount: 50 }],
+        change: 0,
+      })
+    );
+  });
+
+  it("combines several methods paid now", async () => {
+    const repo = new FakeCheckoutRepository();
+    await new CheckoutService(repo).execute(
+      split({ payments: [{ method: "DINHEIRO", amount: 20 }, { method: "PIX", amount: 30 }] })
+    );
+    expect(repo.processCheckoutMock.mock.calls[0][0].downPayments).toEqual([
+      { method: "DINHEIRO", amount: 20 },
+      { method: "PIX", amount: 30 },
+    ]);
+  });
+
+  it("weighs only the part on the account against the fiado limit", async () => {
+    const repo = new FakeCheckoutRepository();
+    // Owes 250, limit 300: the whole R$ 90 on fiado would pass it; R$ 40 (owes 290) does not.
+    repo.standings.set("client-1", { name: "Ana", balance: 250, phone: "(11) 98765-4321", oldestOpenAt: null });
+    const service = new CheckoutService(repo);
+    const policy = { limit: 300, maxDays: 0 };
+
+    await expect(service.execute(split({ payments: [], fiadoPolicy: policy }))).rejects.toMatchObject({
+      statusCode: 403,
+      code: "FIADO_BLOCKED",
+    });
+    const result = await service.execute(split({ idempotencyKey: "key-2", fiadoPolicy: policy }));
+    expect(result.status).toBe(201);
+    expect(repo.consumeFiadoAuthorizationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a payment now that covers the whole sale: that is a regular sale", async () => {
+    const repo = new FakeCheckoutRepository();
+    await expect(
+      new CheckoutService(repo).execute(split({ payments: [{ method: "DEBITO", amount: 90 }] }))
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(repo.processCheckoutMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a payment now above the total, since a fiado sale gives no change", async () => {
+    const repo = new FakeCheckoutRepository();
+    await expect(
+      new CheckoutService(repo).execute(split({ payments: [{ method: "DINHEIRO", amount: 100 }] }))
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(repo.processCheckoutMock).not.toHaveBeenCalled();
+  });
+
+  it("makes the down payment part of the sale: the same key with another amount is a different sale", async () => {
+    const service = new CheckoutService(new FakeCheckoutRepository());
+    await service.execute(split());
+    await expect(service.execute(split({ payments: [{ method: "DEBITO", amount: 30 }] }))).rejects.toMatchObject({
+      statusCode: 409,
+    });
   });
 });
 
@@ -215,7 +295,7 @@ describe("CheckoutService — fiado rules", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const policy = { limit: 300, maxDays: 60 };
   const fiado = (overrides: Partial<CheckoutCommand> = {}) =>
-    baseCommand({ payLater: true, clientId: "client-1", fiadoPolicy: policy, now, ...overrides });
+    baseCommand({ payLater: true, payments: [], clientId: "client-1", fiadoPolicy: policy, now, ...overrides });
 
   it("asks for the client's phone when the record has none, and saves the typed one formatted", async () => {
     const repo = new FakeCheckoutRepository();

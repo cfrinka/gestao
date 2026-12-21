@@ -3,7 +3,7 @@ import { getAuth, setPersistence, browserLocalPersistence } from "firebase/auth"
 
 // The browser only signs in here. Every read and write goes through the app's API (the Firestore
 // rules allow nothing else), so the Firestore and Storage SDKs are not shipped to the browser.
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
   projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
@@ -12,7 +12,8 @@ const firebaseConfig = {
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
 };
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+// Looked up by name: a second, named app exists for admin authorizations (admin-authorization.ts).
+const app = getApps().find((existing) => existing.name === "[DEFAULT]") ?? initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
 

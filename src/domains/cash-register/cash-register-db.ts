@@ -239,6 +239,8 @@ export async function getCashRegisterOrders(registerId: string): Promise<Order[]
     .filter((movement) => movement.type === "FIADO_PAYMENT")
     .filter((movement) => {
       const metadata = movement.metadata as Record<string, unknown> | undefined;
+      // A fiado sale's down payment is listed with the sale itself, below.
+      if (metadata?.atSale === true) return false;
       const movementRegisterId = String(metadata?.cashRegisterId || "").trim();
       const movementReceiverId = String(metadata?.receivedByUserId || "").trim();
       return movementRegisterId === registerId || movementReceiverId === registerData.userId;

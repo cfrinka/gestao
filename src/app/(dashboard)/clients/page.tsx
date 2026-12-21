@@ -29,6 +29,8 @@ interface FiadoPaymentEntry {
   method: string;
   createdAt: string;
   receivedByUserName?: string;
+  /** Paid at the counter with the purchase itself, not later on the account. */
+  atSale?: boolean;
 }
 
 interface Order {
@@ -804,6 +806,12 @@ export default function ClientsPage() {
                                     <span className="text-verde font-medium">{formatCurrency(entry.amount)}</span>
                                     <span className="text-ink-3">•</span>
                                     <span>{new Date(entry.createdAt).toLocaleDateString("pt-BR")} {new Date(entry.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
+                                    {entry.atSale && (
+                                      <>
+                                        <span className="text-ink-3">•</span>
+                                        <span className="text-ink-3">pago na compra</span>
+                                      </>
+                                    )}
                                     {entry.receivedByUserName && (
                                       <>
                                         <span className="text-ink-3">•</span>

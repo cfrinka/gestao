@@ -4,6 +4,7 @@ export interface MovementDoc {
   amount?: number;
   competencyMonth?: string;
   relatedEntity?: { kind?: string; id?: string };
+  metadata?: Record<string, unknown>;
 }
 
 export interface CloseMonthCommand {

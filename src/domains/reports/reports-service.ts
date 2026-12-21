@@ -29,6 +29,10 @@ type FinancialMovementDoc = {
     discount?: number;
     isPaidLater?: boolean;
     payments?: Array<{ method?: "cash" | "debit" | "credit" | "pix"; amount?: number }>;
+    /** SALE_REVENUE of a fiado sale: the part paid at the counter with it. */
+    downPayment?: number;
+    /** FIADO_PAYMENT: a down payment made with the sale, not a later payment on the account. */
+    atSale?: boolean;
   };
 };
 
@@ -284,7 +288,8 @@ function buildAggregateFromMovements(month: string, movements: FinancialMovement
       aggregate.grossRevenue += subtotal;
 
       if (movement.metadata?.isPaidLater) {
-        aggregate.payLaterSales += amount;
+        // Only what went on the account is fiado; a down payment is cash (its FIADO_PAYMENT, below).
+        aggregate.payLaterSales += Math.max(0, amount - Number(movement.metadata?.downPayment || 0));
       } else {
         const payments = Array.isArray(movement.metadata?.payments) ? movement.metadata?.payments : [];
         if (payments.length === 0) {
@@ -320,7 +325,8 @@ function buildAggregateFromMovements(month: string, movements: FinancialMovement
     }
 
     if (movement.type === "FIADO_PAYMENT") {
-      aggregate.payLaterReceived += amount;
+      // A down payment made with the sale is in the payment mix, but was never owed on the account.
+      if (!movement.metadata?.atSale) aggregate.payLaterReceived += amount;
       const bucket = getPaymentBucketMethod(movement.paymentMethod);
       if (bucket) aggregate.paymentMix[bucket] += amount;
     }

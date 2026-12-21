@@ -10,8 +10,10 @@ export interface CheckoutIdempotency {
 
 export interface ProcessCheckoutInput {
   items: CheckoutCartItem[];
-  /** What the store kept, per method — change already taken out of cash. */
+  /** What the store kept, per method — change already taken out of cash. Empty on a fiado sale. */
   payments: PaymentMethod[];
+  /** Fiado sale only: what the client paid at the counter now; the rest of the total goes on the account. */
+  downPayments: PaymentMethod[];
   change: number;
   discount: number;
   /** Total the payments were settled against; the transaction refuses the sale if prices moved. */
